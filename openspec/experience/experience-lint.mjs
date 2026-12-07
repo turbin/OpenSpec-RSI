@@ -142,6 +142,18 @@ async function collectLessons(root) {
   return { lessons, errors };
 }
 
+/**
+ * 经验目录的规范归属位置：realpath(root)/openspec/experience。
+ *
+ * 归属判定两侧都用同一个解析器规范化（test/AGENTS.md Path Canonicalization）：项目内的
+ * 链接或 Windows 短名别名会把解析结果带出期望位置（真逃逸 → 拒），而环境链接
+ * （macOS /var→/private/var、8.3 短名、用户软链父目录）在两侧同时解析后相等，不会把
+ * 正常项目误判成逃逸。
+ */
+async function realExperienceDir(root) {
+  return path.join(await fs.realpath(root), 'openspec', 'experience');
+}
+
 /** 文件级写入边界（P1#1/#2）：经验目录及其祖先不得为链接；库内条目一律拒链接（拒链接/无法确认归属）。 */
 async function checkBoundary(root, violations) {
   const dir = path.join(root, 'openspec', 'experience');
@@ -151,14 +163,16 @@ async function checkBoundary(root, violations) {
   } catch {
     return; // 无经验目录 → 无从校验
   }
-  // 目录本身或任一祖先为链接 / 无法解析 → 无法确认归属
+  // 解析后落在期望归属位置之外（含任一侧无法解析）→ 无法确认归属
   let realDir = null;
+  let expectedDir = null;
   try {
     realDir = await fs.realpath(dir);
+    expectedDir = await realExperienceDir(root);
   } catch {
     /* 无法解析 */
   }
-  if (realDir === null || realDir !== dir) {
+  if (realDir === null || expectedDir === null || realDir !== expectedDir) {
     violations.push('openspec/experience: 目录本身或祖先为链接/无法解析（拒绝链接/无法确认归属）');
     return;
   }
@@ -340,15 +354,18 @@ async function checkD1(changeDir, label, violations) {
 async function checkCorrection(root, lessons, violations) {
   const activeIds = new Set(lessons.filter((l) => l.fm.get('status') === 'active').map((l) => l.id));
   if (activeIds.size === 0) return;
-  // 资格（P1#2）：由实际经验目录归属推导 isLocal，不靠调用方布尔
+  // 资格（P1#2）：由实际经验目录归属推导 isLocal，不靠调用方布尔。
+  // 同一套规范化：环境链接下仍是本地归属；真链接/短名别名落到期望位置之外 → 非本地。
   const dir = path.join(root, 'openspec', 'experience');
   let isLocal = false;
   try {
-    isLocal = (await fs.realpath(dir)) === dir;
+    isLocal = (await fs.realpath(dir)) === (await realExperienceDir(root));
   } catch {
     isLocal = false;
   }
   const unrevoked = new Set();
+  const negativeKeys = new Set();
+  const revokedKeys = new Set();
   for (const base of [path.join(root, 'openspec', 'changes'), path.join(root, 'openspec', 'changes', 'archive')]) {
     let entries = [];
     try {
@@ -357,30 +374,32 @@ async function checkCorrection(root, lessons, violations) {
       continue;
     }
     for (const e of entries.sort()) {
-      const dir = path.join(base, e);
-      if (!(await isDir(dir))) continue;
+      const cdir = path.join(base, e);
+      if (!(await isDir(cdir))) continue;
       let meta;
       try {
-        meta = await readMeta(dir);
+        meta = await readMeta(cdir);
       } catch {
         continue;
       }
       if (!(meta.declared && meta.meta.get('schema') === 'experience-loop')) continue;
-      const retro = (await readOptional(path.join(dir, 'retro.md'))) ?? '';
-      const negatives = new Set();
+      const retro = (await readOptional(path.join(cdir, 'retro.md'))) ?? '';
+      // 负判定按稳定键 `${change}/${id}/不生效` 聚合（跨 change）
       for (const m of retro.matchAll(JUDGMENT_RE)) {
-        if (m[2] === '不生效') negatives.add(m[1]);
+        if (m[2] === '不生效') negativeKeys.add(`${e}/${m[1]}/不生效`);
       }
-      const revoked = new Set();
+      // 撤销按同一稳定键解析，全局生效（后续 change 可撤销前一 change 的判定）
       for (const line of retro.split(/\r?\n/)) {
         if (line.includes('已撤销')) {
-          for (const im of line.matchAll(REF_ID_RE)) revoked.add(im[0]);
+          for (const km of line.matchAll(/(\w[\w-]*)\/(exp-\d{8}-[a-z0-9-]+)\/(生效|不生效|不适用)/g)) {
+            revokedKeys.add(`${km[1]}/${km[2]}/${km[3]}`);
+          }
         }
       }
-      for (const id of negatives) {
-        if (!revoked.has(id)) unrevoked.add(id);
-      }
     }
+  }
+  for (const key of negativeKeys) {
+    if (!revokedKeys.has(key)) unrevoked.add(key.split('/')[1]);
   }
   for (const id of activeIds) {
     if (unrevoked.has(id)) {
