@@ -323,7 +323,8 @@ describe('经验条目字段规范同步（N18）', () => {
     const lint = await import(lintScript);
     const expected = new Set(lint.EXPERIENCE_FIELDS as string[]);
     const raw = fs.readFileSync(templatePath, 'utf-8');
-    const match = raw.match(/^---\n([\s\S]*?)\n---/);
+    // 与产品 parseFrontmatter 同等容 CRLF：Windows autocrlf 会把检出的模板变成 \r\n。
+    const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     expect(match, '_template.md 应有 frontmatter').toBeTruthy();
     const keys = new Set(
       match![1].split('\n').map((l) => l.split(':')[0].trim()).filter(Boolean)

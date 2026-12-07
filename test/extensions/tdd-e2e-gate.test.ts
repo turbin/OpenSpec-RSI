@@ -306,8 +306,9 @@ it('fail-closed: 命令链全空且无豁免 → exit 1 且 JSON 报 no-command'
 });
 
 it('timeout = red (exit 124)', async () => {
-  // config command: "node -e 'setTimeout(()=>{},60000)'"，gate --timeout 1000
-  const proj = makeProject({ config: { command: "node -e 'setTimeout(()=>{},60000)'" } });
+  // 外层双引号：POSIX sh 与 cmd.exe 都会剥；单引号只有 sh 认，cmd.exe 会原样传下去，
+  // 把整串当字符串字面量求值 → 命令瞬间 exit 0，根本跑不到超时。
+  const proj = makeProject({ config: { command: 'node -e "setTimeout(()=>{},60000)"' } });
   const r = await runGate(['--change', 'c1', '--project', proj, '--timeout', '1000']);
   expect(r.code).toBe(124);
   expect(JSON.parse(r.stdout).exitCode).toBe(124);
@@ -449,11 +450,13 @@ it('前后指纹不一致 → stale-inputs 作废（exit 1）', async () => {
   expect(rec.summary).toContain('stale-inputs');
 });
 
-it('命令不存在 → 非零退出（shell 127，不装绿）', async () => {
+it('命令不存在 → 非零退出（不装绿）', async () => {
   const proj = makeProject({ config: { command: 'no-such-command-xyz-12345' } });
   const r = await runGate(['--change', 'c1', '--project', proj, '--json']);
-  expect(r.code).toBe(127);
-  expect(JSON.parse(r.stdout).exitCode).toBe(127);
+  // 契约是非零（缺命令不得判绿）。具体码随 shell 而异：POSIX sh 报 127，
+  // Windows cmd.exe 报 1 —— 127 只是 sh 的语义，钉死它等于把测试绑在 POSIX 上。
+  expect(r.code).not.toBe(0);
+  expect(JSON.parse(r.stdout).exitCode).toBe(r.code);
 });
 
 it('staging 写失败 → exit 1 且 JSON 报 staging-failed', async () => {

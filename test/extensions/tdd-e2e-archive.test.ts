@@ -311,7 +311,9 @@ it('目标已存在 → no-clobber 拒绝，源目录原样保留', async () => 
   expect(fs.existsSync(path.join(proj, 'openspec/changes/c1', 'evidence', 'archive-record.json'))).toBe(false); // 无半态残留
 });
 
-it('移动失败（目标父目录只读）→ 回退不留半态，源目录完整', async () => {
+// Windows 的目录只读属性只是个标记，不拦写入（真正管事的是 ACL），chmod 注入打不进第二步
+// rename，故该回退路径在 win32 上无法用此手段触发；Linux/macOS 覆盖同一条回退逻辑。
+it.skipIf(process.platform === 'win32')('移动失败（目标父目录只读）→ 回退不留半态，源目录完整', async () => {
   const { proj, base } = readyChange();
   const before = walkRel(path.join(proj, 'openspec/changes/c1'));
   const archiveDir = path.join(proj, 'openspec/changes/archive');
@@ -451,7 +453,9 @@ it('快照复验：判定后策略面被改写 → 重算组合键失配拒绝�
   write(proj, 'openspec/specs/cap/spec.md', mainSpec('Echo behavior'));
   commitAll(proj, 'add c1');
   // 受信命令 = 后置编辑器：sentinel 存在时改写策略文件（未跟踪 → 指纹不可见，仅 policyVersion 变）
-  const postEditCmd = 'node -e \'const f=require("fs");if(f.existsSync("sentinel.txt")){const c=JSON.parse(f.readFileSync("tdd-e2e.config.json","utf8"));c.note="post-judgment edit";f.writeFileSync("tdd-e2e.config.json",JSON.stringify(c))}\'';
+  // 外层双引号 + JS 内单引号：sh 与 cmd.exe 都按双引号分词；若用单引号包 JS，
+  // cmd.exe 不认，内部双引号会被 MSVC 参数解析吃掉 → require(fs) 直接报错 exit 1。
+  const postEditCmd = `node -e "const f=require('fs');if(f.existsSync('sentinel.txt')){const c=JSON.parse(f.readFileSync('tdd-e2e.config.json','utf8'));c.note='post-judgment edit';f.writeFileSync('tdd-e2e.config.json',JSON.stringify(c))}"`;
   const base = headSha(proj);
   write(proj, 'tdd-e2e.config.json', JSON.stringify({ command: postEditCmd })); // 保持未跟踪（勿 git add）
   expect(finalize(proj, 'c1').code).toBe(0); // 无 sentinel → 不改写；bundle 绑定 policyVersion=C1
