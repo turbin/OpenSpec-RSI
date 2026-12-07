@@ -71,7 +71,12 @@ export default defineConfig({
         'test/**'
       ]
     },
-    testTimeout: 10000,
+    // macOS runners measure 3-5x slower than Linux for this suite (subprocess-heavy
+    // tests spawning git/node under 4 workers): failures clustered at 10.1-10.4s on
+    // CI run 46524707040 while Linux finished the same tests in a fraction of that.
+    // 30s keeps ~3x headroom over the slowest observed healthy run; a genuinely hung
+    // test still fails, just 20s later.
+    testTimeout: 30000,
     hookTimeout: 10000,
     teardownTimeout: 3000
   }

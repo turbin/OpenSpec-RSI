@@ -215,6 +215,44 @@ describe('P1 必验', () => {
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/链接/);
   });
+
+  it('P1#2d 项目位于环境链接路径下（链接在项目之外）→ 不误报', () => {
+    // 环境链接（macOS /var→/private/var、Windows 8.3 短名、用户软链父目录）不是项目内链接：
+    // 归属按 realpath(root) 拼出的期望位置比对，只拒项目内逃逸。test/AGENTS.md Path Canonicalization。
+    const realBase = fs.mkdtempSync(path.join(os.tmpdir(), 'exp-envlink-real-'));
+    const linkBase = `${realBase}-link`;
+    fs.symlinkSync(realBase, linkBase);
+    try {
+      const root = path.join(linkBase, 'proj');
+      fs.mkdirSync(path.join(root, 'openspec', 'experience'), { recursive: true });
+      const r = runLint(['--project', root]);
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+    } finally {
+      fs.rmSync(linkBase, { force: true });
+      fs.rmSync(realBase, { recursive: true, force: true });
+    }
+  });
+
+  it('P1#3d 项目位于环境链接路径下 → 负判定仍阻恢复（isLocal 不得因环境链接误判 false）', () => {
+    // isLocal 喂给 resolveDisposition：false → 仅记录 → 不产生违规 = 静默跳过纠错（fail-open）。
+    // 归属必须与 P1#2d 同一套规范化，否则 macOS/Windows 上整条纠错链形同虚设。
+    const realBase = fs.mkdtempSync(path.join(os.tmpdir(), 'exp-envlink2-real-'));
+    const linkBase = `${realBase}-link`;
+    fs.symlinkSync(realBase, linkBase);
+    try {
+      const root = path.join(linkBase, 'proj');
+      fs.mkdirSync(path.join(root, 'openspec', 'experience'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'openspec', 'changes'), { recursive: true });
+      writeLesson(root, { id: 'exp-20261120-x', status: 'active' });
+      writeChange(root, 'chg1', { retro: '## 上次经验复查\n- [经验 exp-20261120-x] 判定: 不生效 — 依据 y\n' });
+      const r = runLint(['--project', root, '--change', 'chg1']);
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
+      expect(r.stdout).toMatch(/ineffective|未撤销/);
+    } finally {
+      fs.rmSync(linkBase, { force: true });
+      fs.rmSync(realBase, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Critical v1 协议接线', () => {

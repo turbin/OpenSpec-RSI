@@ -10,9 +10,10 @@ import { spawnSync, execSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { computePlanningHash } from '../../extensions/tdd-e2e/scripts/lib/bundle.mjs';
 
-const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const lintScript = path.join(repoRoot, 'extensions', 'tdd-e2e', 'scripts', 'e2e-lint.mjs');
 const gateScript = path.join(repoRoot, 'extensions', 'tdd-e2e', 'scripts', 'e2e-gate.mjs');
 

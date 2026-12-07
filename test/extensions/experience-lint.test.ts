@@ -3,8 +3,9 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const lintScript = path.join(repoRoot, 'extensions', 'experience-loop', 'scripts', 'experience-lint.mjs');
 const templatePath = path.join(repoRoot, 'extensions', 'experience-loop', 'experience-store', '_template.md');
 
