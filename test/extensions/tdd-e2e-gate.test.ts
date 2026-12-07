@@ -314,6 +314,27 @@ it('timeout = red (exit 124)', async () => {
   expect(JSON.parse(r.stdout).exitCode).toBe(124);
 });
 
+it('超时后不留幸存者：孙进程不得活过 gate 的超时判定', async () => {
+  // 命令起一个孙进程，2.5s 后写 marker；gate 500ms 就判超时。
+  // 整棵树杀干净 → marker 永不出现；只杀 shell → 孙进程带着 cwd 存活并写入
+  // （Windows 上表现为占用临时目录，afterAll rmdir 直接 EBUSY）。
+  // 脚本放 src/ 内、命令用裸路径，绕开一切 shell 引号差异。
+  const survivor =
+    "require('child_process').spawn(process.execPath, ['-e', \"setTimeout(()=>require('fs').writeFileSync('survivor.txt','x'),2500)\"], { stdio: 'ignore' });\n" +
+    'setTimeout(() => {}, 60000);\n';
+  const proj = makeProject({
+    config: { command: 'node src/spawn-survivor.js' },
+    files: { 'src/spawn-survivor.js': survivor },
+  });
+  const r = await runGate(['--change', 'c1', '--project', proj, '--timeout', '500']);
+  expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(124);
+  await new Promise((resolve) => setTimeout(resolve, 3500));
+  expect(
+    fs.existsSync(path.join(proj, 'survivor.txt')),
+    '超时后孙进程仍存活并写入了 marker —— 进程树没有杀干净',
+  ).toBe(false);
+});
+
 it('authority 仅记录：改 --authority 不改变同一次运行的判定 (gpt P2-2)', async () => {
   const proj = makeProject({ config: { command: 'node -e "process.exit(0)"' } });
   const a = await runGate(['--change', 'c1', '--project', proj, '--authority', 'local']);

@@ -223,9 +223,35 @@ function renderEvidenceProjection(record, { projectRoot, bundleAbs }) {
 }
 
 /**
- * 执行 shell 命令：detached 进程组，超时 kill 整组 → 124。
+ * 执行 shell 命令：超时杀掉整棵进程组（Windows 走 taskkill /T）→ 124。
  * 子进程输出转发到 stderr，保持 stdout 只有 gate 自身输出（--json 可解析）。
  */
+/**
+ * 杀掉整棵进程树，不留幸存者。
+ *
+ * POSIX：spawn 用 detached 开了新进程组，负 PID 组杀一次带走 shell + 孙进程。
+ * Windows：没有进程组语义，负 PID 抛错、退到只杀 shell，孙进程就成孤儿——它的 cwd
+ * 正是本次运行的临时目录，Windows 禁删进程工作目录，测试收尾 rmdir 会直接 EBUSY。
+ * 故 Windows 走内置的 taskkill /T /F 杀整棵树。
+ */
+function killTree(child) {
+  const pid = child.pid;
+  if (pid === undefined || pid === null) return;
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 });
+      return;
+    } catch {
+      /* taskkill 不可用 → 落到下面的兜底 */
+    }
+  }
+  try {
+    process.kill(-pid, 'SIGKILL'); // 组杀（shell + 孙进程）
+  } catch {
+    try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+  }
+}
+
 function runCommand(command, cwd, timeoutMs) {
   return new Promise((resolve) => {
     let child;
@@ -240,11 +266,7 @@ function runCommand(command, cwd, timeoutMs) {
     let safety = null;
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        process.kill(-child.pid, 'SIGKILL'); // 杀整个进程组（shell + 孙进程）
-      } catch {
-        try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
-      }
+      killTree(child);
     }, timeoutMs);
     const forward = (chunk) => { process.stderr.write(chunk); };
     child.stdout?.on('data', forward);
