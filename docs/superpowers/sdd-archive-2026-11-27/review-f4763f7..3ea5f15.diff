@@ -1,0 +1,115 @@
+# Review package: f4763f715ab55fcd58fcbc12d1331621a4174741..HEAD
+
+## Commits
+3ea5f15 fix(ext): docs-only 判定锚定顶层 docs/ 白名单扩展名，代码不得借目录命名规避重跑
+
+## Files changed
+ extensions/tdd-e2e/scripts/e2e-lint.mjs | 20 ++++++++++++++------
+ test/extensions/tdd-e2e-lint.test.ts    | 31 +++++++++++++++++++++++++++++++
+ 2 files changed, 45 insertions(+), 6 deletions(-)
+
+## Diff
+diff --git a/extensions/tdd-e2e/scripts/e2e-lint.mjs b/extensions/tdd-e2e/scripts/e2e-lint.mjs
+index d1d7bfc..1667959 100644
+--- a/extensions/tdd-e2e/scripts/e2e-lint.mjs
++++ b/extensions/tdd-e2e/scripts/e2e-lint.mjs
+@@ -108,29 +108,37 @@ function hardFail(error, message, warnings = []) {
+     message,
+     aggregate: 'FAIL',
+     projectRun: { status: 'FAIL', error, reason: message },
+     changes: [],
+     warnings,
+   };
+ }
+ 
+ // ---------- 文档路径与生成路径（受检集合分类用） ----------
+ 
+-/** 文档路径（docs-only 判定）：openspec/ 下的规划面不算文档（触碰 change 必须收门禁）。 */
++// 文档扩展名白名单（fail-closed，裁定：白名单外——.ts/.js/.yml/无扩展名等——一律不算文档）。
++const DOC_EXTENSIONS = new Set([
++  '.md', '.mdx', '.markdown', '.txt', '.rst', '.adoc',
++  '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.ico', '.pdf',
++]);
++
++/**
++ * 文档路径（docs-only 判定，fail-closed 宁可多跑不可漏跑）：
++ * openspec/ 下的规划面不算文档（触碰 change 必须收门禁）；仅**第一路径段**为
++ * docs/ 或 docs-lab/（深层 src/docs/ 永不算）且扩展名 ∈ 白名单的文件才是文档——
++ * 代码不得经目录命名/扩展名规避强制重跑。
++ */
+ function isDocPath(p) {
+   if (p.startsWith('openspec/')) return false;
+-  if (/\.(md|mdx|rst|adoc|txt)$/i.test(p)) return true;
+   const parts = p.split('/');
+-  for (let i = 0; i < parts.length - 1; i++) {
+-    if (parts[i] === 'docs' || parts[i] === 'docs-lab') return true;
+-  }
+-  return /^(LICENSE|NOTICE|CHANGELOG|AUTHORS|CONTRIBUTING|MAINTAINERS|SECURITY|CODE_OF_CONDUCT)(\..*)?$/i.test(parts[parts.length - 1]);
++  if (parts[0] !== 'docs' && parts[0] !== 'docs-lab') return false;
++  return DOC_EXTENSIONS.has(path.posix.extname(parts[parts.length - 1]).toLowerCase());
+ }
+ 
+ /** 路径 → change 身份（openspec/changes/<name>/ 或 openspec/changes/archive/<dir>/）；无关返回 null。 */
+ function changeNameOf(relPosix) {
+   const parts = relPosix.split('/');
+   if (parts[0] !== 'openspec' || parts[1] !== 'changes') return null;
+   if (parts.length < 3) return null;
+   if (parts[2] === 'archive') {
+     if (parts.length < 4) return null;
+     return `archive/${parts[3]}`;
+diff --git a/test/extensions/tdd-e2e-lint.test.ts b/test/extensions/tdd-e2e-lint.test.ts
+index ceca842..1e0a2c7 100644
+--- a/test/extensions/tdd-e2e-lint.test.ts
++++ b/test/extensions/tdd-e2e-lint.test.ts
+@@ -318,20 +318,51 @@ it('docs-only：diff⊂文档路径 → 项目级记 SKIP-EXEC（非 PASS），
+   const r = runLint(['--gate', '--project', proj]); // 缺省 --base：无 origin/main → HEAD~1 + warning
+   expect(r.code).toBe(0);
+   const j = r.json;
+   expect(j.aggregate).toBe('NOT_APPLICABLE');
+   expect(j.projectRun.status).toBe('SKIP-EXEC');
+   expect(j.changes).toEqual([]);
+   expect(j.warnings.join('\n')).toContain('HEAD~1');
+   expect(fs.existsSync(path.join(proj, 'ran.log'))).toBe(false); // 免重跑（非 PASS）
+ });
+ 
++it('docs-only 路径过滤 fail-closed：仅顶层 docs//docs-lab/ 白名单扩展名免重跑（宁可多跑不可漏跑）', async () => {
++  // ① src/docs/generator.ts 单独变更 → 非 docs-only（深层 docs 目录永不算）→ 强制重跑
++  const p1 = makeProject({ config: { command: COUNTER_CMD } });
++  write(p1, 'src/docs/generator.ts', 'export const g = 1;\n');
++  commitAll(p1, 'code under deep docs dir');
++  const r1 = runLint(['--gate', '--project', p1, '--base', 'HEAD~1']);
++  expect(r1.code).toBe(0);
++  expect(r1.json.projectRun.status).toBe('PASS');
++  expect(r1.json.aggregate).toBe('PASS');
++  expect(fs.readFileSync(path.join(p1, 'ran.log'), 'utf8')).toBe('x'); // 真实重跑
++
++  // ② 顶层 docs/foo.md 单独变更 → docs-only → SKIP-EXEC（非 PASS）
++  const p2 = makeProject({ config: { command: COUNTER_CMD } });
++  write(p2, 'docs/foo.md', '# foo\n');
++  commitAll(p2, 'docs only');
++  const r2 = runLint(['--gate', '--project', p2, '--base', 'HEAD~1']);
++  expect(r2.code).toBe(0);
++  expect(r2.json.projectRun.status).toBe('SKIP-EXEC');
++  expect(r2.json.aggregate).toBe('NOT_APPLICABLE');
++  expect(fs.existsSync(path.join(p2, 'ran.log'))).toBe(false);
++
++  // ③ 顶层 docs/legacy.ts → 白名单外扩展名 → 非 docs-only → 强制重跑
++  const p3 = makeProject({ config: { command: COUNTER_CMD } });
++  write(p3, 'docs/legacy.ts', 'export const l = 1;\n');
++  commitAll(p3, 'code in docs dir');
++  const r3 = runLint(['--gate', '--project', p3, '--base', 'HEAD~1']);
++  expect(r3.code).toBe(0);
++  expect(r3.json.projectRun.status).toBe('PASS');
++  expect(fs.readFileSync(path.join(p3, 'ran.log'), 'utf8')).toBe('x');
++});
++
+ it('code-only（无 change 目录变动）：必须重跑，重跑绿才 PASS', async () => {
+   const proj = makeProject({
+     config: { command: COUNTER_CMD },
+     files: { 'openspec/changes/old/.openspec.yaml': 'schema: tdd-driven\n' }, // 未触碰的 change 不入受检集合
+   });
+   write(proj, 'src/a.ts', 'export const a = 2;\n');
+   commitAll(proj, 'touch src');
+   const r = runLint(['--gate', '--project', proj, '--base', 'HEAD~1']);
+   expect(r.code).toBe(0);
+   const j = r.json;

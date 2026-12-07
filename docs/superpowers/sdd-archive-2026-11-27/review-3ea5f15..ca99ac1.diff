@@ -1,0 +1,1276 @@
+# Review package: 3ea5f157e4702b32bf2f0af3cad9203a13fc022a..HEAD
+
+## Commits
+ca99ac1 feat(ext): managed archive gate with no-clobber move
+
+## Files changed
+ extensions/tdd-e2e/scripts/e2e-lint.mjs | 466 +++++++++++++++++++++++++++++--
+ test/extensions/tdd-e2e-archive.test.ts | 477 ++++++++++++++++++++++++++++++++
+ 2 files changed, 918 insertions(+), 25 deletions(-)
+
+## Diff
+diff --git a/extensions/tdd-e2e/scripts/e2e-lint.mjs b/extensions/tdd-e2e/scripts/e2e-lint.mjs
+index 1667959..12e9fe8 100644
+--- a/extensions/tdd-e2e/scripts/e2e-lint.mjs
++++ b/extensions/tdd-e2e/scripts/e2e-lint.mjs
+@@ -1,89 +1,131 @@
+ #!/usr/bin/env node
+ /**
+- * e2e-lint — `--gate` 权威判定（设计 §6.3 判定表；本扩展安全核心，发布资格判定唯一权威入口）。
++ * e2e-lint — `--gate` 权威判定（设计 §6.3 判定表；本扩展安全核心，发布资格判定唯一权威入口）
++ * ＋ `--archive-gate --execute` 受管归档（契约三 · 归档契约"已同步后移动"）。
+  *
+  * 用法：node e2e-lint.mjs --gate [--change <name>] [--project <root>] [--base <ref>]
+  *                        [--schema <name>] [--json] [--timeout <ms>]
++ *       node e2e-lint.mjs --archive-gate --change <name> --execute [--project <root>]
++ *                        [--base <ref>] [--json] [--timeout <ms>]
+  *
+  * 发布资格 = 受信执行成功 ∧ 快照绑定一致 ∧ 台账/发布契约通过（§6.3 判定语义）。
+  * 判定顺序（控制器裁定 5）：①有效 schema 解析（元数据无效 = FAIL 独立错误路径）
+  * → ②受检集合（diff 涉及 change 身份决策：新增/迁移按迁移后身份/删除须确认清理完整/空集合）
+  * → ③EXEMPT 授权（受信授权记录：身份＋受审快照 hash＋范围＋批准人；glob 只筛候选不作授权）
+  * → ④项目级重跑（docs-only 记 SKIP-EXEC 免重跑但非 PASS；code-only 必跑；
+  *   裁定 1：权威重跑只接受 trusted 源命令，只落 change-metadata → FAIL no-trusted-command）
+  * → ⑤逐 change 快照绑定（从最终候选重算组合键 v1 与 bundle 记录比对，不一致 = stale = FAIL）
+  * → ⑥台账对账（specs delta requirement 下任意 h4 子标题 = 场景；台账逐场景覆盖、
+  *   拒未知引用/重名；无 delta/零场景按 skip_specs 判 NOT_APPLICABLE 或 FAIL）
+  * → ⑦发布契约（produces 齐全、制品清单内容复验）→ 聚合取最差项。
+  *
+  * 三态输出分离（裁定 8）：stdout JSON = { aggregate, projectRun, changes: [{name,status,reason}] }；
+  * 退出码 0 ∈ {PASS, EXEMPT, NOT_APPLICABLE}，1 = FAIL（元数据无效、no-trusted-command、
+  * stale、对账失败、发布契约不满足等），2 = 用法错误。"未执行"永不记 PASS。
+  * authority 不参与判定（本 CLI 不设 authority 面）；staging 记录 commandSource 仅信息性。
++ *
++ * `--archive-gate --execute`（契约三：语义 = "已同步后移动"，非 `openspec archive` 语义等价物）：
++ * ①完整判定（含重跑，复用 --gate 单 change 路径；判定红 = 拒绝不移动）→ ②快照复验（受测快照 ==
++ * 当前受检树，重算组合键 v1 比对，防判定后编辑）→ ③sync 完整性校验（specs delta 已合入主 spec 或
++ * 显式 skip_specs；部分完成 = error:'sync-incomplete' 不移动——sync 是 agent 前置工作，这里只读校验）
++ * → ④移动阶段无半态：目标预检 / 同文件系统 rename / no-clobber / 日期前缀 `YYYY-MM-DD-<name>`
++ * （已带前缀不重复加，对齐 src/core/archive.ts 先例）/ 复验到移动间持 run lock / 失败回退（源目录完整）。
++ * 退出码 0 = 归档完成；EXEMPT 归档可继续，但 evidence/archive-record.json 必带豁免标记与授权引用。
+  */
+ import { execFileSync, spawn } from 'node:child_process';
+-import { createHash } from 'node:crypto';
+-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
++import { createHash, randomBytes } from 'node:crypto';
++import {
++  existsSync,
++  mkdirSync,
++  readdirSync,
++  readFileSync,
++  renameSync,
++  rmSync,
++  statSync,
++  writeFileSync,
++} from 'node:fs';
+ import path from 'node:path';
+ import { computeInputKeyV1 } from './lib/fingerprint.mjs';
+ import { discoverCommand, loadProjectConfig, parseChangeMetadata } from './lib/config.mjs';
+-import { combineInputKey, computeContentHash, computePlanningHash, verifyBundle } from './lib/bundle.mjs';
++import {
++  acquireRunLock,
++  combineInputKey,
++  computeContentHash,
++  computePlanningHash,
++  releaseRunLock,
++  verifyBundle,
++} from './lib/bundle.mjs';
+ 
+ const EXIT_TIMEOUT = 124;
+ const DEFAULT_TIMEOUT_MS = 600_000;
+ const VALID_ENFORCE = new Set(['tdd-driven-only', 'all-changes']);
+ 
+ class UsageError extends Error {}
+ 
+ function fail(code, message) {
+   const err = new Error(message);
+   err.code = code;
+   return err;
+ }
+ 
+ // ---------- CLI ----------
+ 
+ function parseArgs(argv) {
+   const opts = {
+     gate: false,
++    archiveGate: false,
++    execute: false,
+     change: null,
+     project: process.cwd(),
+     base: null,
+     schema: null,
+     json: false,
+     timeoutMs: DEFAULT_TIMEOUT_MS,
+   };
+   for (let i = 0; i < argv.length; i++) {
+     const a = argv[i];
+     const need = (flag) => {
+       i += 1;
+       if (i >= argv.length) throw new UsageError(`${flag} requires a value`);
+       return argv[i];
+     };
+     switch (a) {
+       case '--gate': opts.gate = true; break;
++      case '--archive-gate': opts.archiveGate = true; break;
++      case '--execute': opts.execute = true; break;
+       case '--change': opts.change = need(a); break;
+       case '--project': opts.project = need(a); break;
+       case '--base': opts.base = need(a); break;
+       case '--schema': opts.schema = need(a); break;
+       case '--json': opts.json = true; break;
+       case '--timeout': {
+         const v = Number(need(a));
+         if (!Number.isInteger(v) || v <= 0) throw new UsageError('--timeout must be a positive integer (ms)');
+         opts.timeoutMs = v;
+         break;
+       }
+       default: throw new UsageError(`unknown argument: ${a}`);
+     }
+   }
+-  if (!opts.gate) throw new UsageError('--gate is required (e2e-lint.mjs --gate)');
++  if (!opts.gate && !opts.archiveGate) {
++    throw new UsageError('--gate or --archive-gate is required (e2e-lint.mjs --gate | --archive-gate --change <name> --execute)');
++  }
++  if (opts.gate && opts.archiveGate) throw new UsageError('--gate and --archive-gate are mutually exclusive');
++  if (opts.execute && !opts.archiveGate) throw new UsageError('--execute requires --archive-gate');
++  if (opts.archiveGate) {
++    if (!opts.execute) throw new UsageError('--archive-gate requires --execute');
++    if (opts.change === null) throw new UsageError('--archive-gate requires --change <name>');
++    if (opts.change.includes('/')) {
++      throw new UsageError(`--archive-gate moves a flat change directory (no '/'): ${opts.change}`);
++    }
++  }
+   if (opts.change !== null && !validChangeName(opts.change)) {
+     throw new UsageError(`invalid --change name: ${opts.change}`);
+   }
+   return opts;
+ }
+ 
+ /** change 名（可含 archive/<date-name> 两段式迁移后身份）；禁止 `..` 与空段。 */
+ function validChangeName(name) {
+   if (name.includes('..')) return false;
+   return /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(name);
+@@ -91,20 +133,25 @@ function validChangeName(name) {
+ 
+ // ---------- 输出 ----------
+ 
+ function emit(opts, obj, code) {
+   const text = opts.json ? `${JSON.stringify(obj)}\n` : `${humanLine(obj)}\n`;
+   process.stdout.write(text);
+   return code;
+ }
+ 
+ function humanLine(obj) {
++  if (obj.archive !== undefined) {
++    return obj.error
++      ? `e2e-lint: ARCHIVE=FAIL change=${obj.change ?? '-'} error=${obj.error}`
++      : `e2e-lint: ARCHIVE=done change=${obj.change} as=${obj.archivedAs} judgment=${obj.judgment?.status ?? '-'}`;
++  }
+   const changes = (obj.changes ?? []).map((c) => `${c.name}: ${c.status}`).join(', ') || '-';
+   return `e2e-lint: AGGREGATE=${obj.aggregate ?? obj.error ?? 'FAIL'} project=${obj.projectRun?.status ?? '-'} changes=[${changes}]`;
+ }
+ 
+ function hardFail(error, message, warnings = []) {
+   return {
+     error,
+     message,
+     aggregate: 'FAIL',
+     projectRun: { status: 'FAIL', error, reason: message },
+@@ -376,35 +423,36 @@ function globToRegex(glob) {
+ /** 范围只筛候选：change 的触碰路径须全部落在 scope glob 内（空触碰 → 视为覆盖）。 */
+ function scopeCovers(scope, touchedPaths) {
+   if (touchedPaths.length === 0) return true;
+   const regs = scope.map(globToRegex);
+   return touchedPaths.every((p) => regs.some((re) => re.test(p)));
+ }
+ 
+ /**
+  * 授权校验：身份＋受审快照 hash（= change 规划面 computePlanningHash）＋范围＋批准人四项齐全才授权。
+  * 快照与当前不符 = 授权失效（含改豁免原因 = 新授权才有效）；无身份命中 → {ok:false}（glob 不授权）。
++ * ok 时返回受信授权记录全项（归档记录的授权引用来源）。
+  */
+ function checkAuthorization(allowlist, name, changeDir, touchedPaths) {
+   if (!Array.isArray(allowlist)) return { ok: false, stale: false };
+   const named = allowlist.map(parseAuthRecord).filter((r) => r !== null && r.change === name);
+   if (named.length === 0) return { ok: false, stale: false };
+   let snapshot = null;
+   try {
+     snapshot = computePlanningHash(changeDir);
+   } catch {
+     return { ok: false, stale: true };
+   }
+   for (const r of named) {
+     if (r.snapshot !== snapshot) continue;
+     if (!scopeCovers(r.scope, touchedPaths)) continue;
+-    return { ok: true, approver: r.approver, snapshot: r.snapshot };
++    return { ok: true, change: r.change, approver: r.approver, snapshot: r.snapshot, scope: r.scope };
+   }
+   return { ok: false, stale: true };
+ }
+ 
+ // ---------- 受信执行（④ 项目级重跑，裁定 1） ----------
+ 
+ /** shell 命令执行：detached 进程组，超时 kill 整组 → 124 红；输出转 stderr 保持 stdout 干净。 */
+ function runCommand(command, cwd, timeoutMs) {
+   return new Promise((resolve) => {
+     let child;
+@@ -706,21 +754,33 @@ function reconcileLedger(changeDir, skipSpecs) {
+ // ---------- 逐 change 判定 ----------
+ 
+ const PROTECTED_META_KEYS = ['schema', 'x-tdd-e2e.skip', 'x-tdd-e2e.skip_reason'];
+ 
+ /**
+  * ①②③ 前段判定：身份决策 → 元数据有效性 / 编辑授权 → 有效 schema / 执法范围 → EXEMPT。
+  * 返回 {name, status?, reason?, diagnostics, meta, pending}；pending 者进入 ⑤⑥⑦ 电池。
+  */
+ function preJudge(c, projectRoot, opts, cfg, diff) {
+   const dir = changeDirOf(projectRoot, c.name);
+-  const out = { name: c.name, status: null, reason: '', diagnostics: [], meta: null, pending: false, effective: null };
++  const out = {
++    name: c.name,
++    status: null,
++    reason: '',
++    diagnostics: [],
++    meta: null,
++    pending: false,
++    effective: null,
++    auth: null, // EXEMPT 的受信授权记录（归档记录授权引用）
++    touched: c.touched,
++    inputKeyHash: null, // ⑤ 快照绑定的组合键 v1（--archive-gate 快照复验比对基准）
++    boundBundle: null,
++  };
+ 
+   if (c.kind === 'deleted-clean') {
+     out.status = 'NOT_APPLICABLE';
+     out.reason = 'deleted-clean: change removed with no leftovers';
+     return out;
+   }
+   if (c.kind === 'deleted-incomplete') {
+     out.status = 'FAIL';
+     out.reason = 'incomplete-deletion: generated leftovers remain after the change was deleted';
+     return out;
+@@ -777,20 +837,21 @@ function preJudge(c, projectRoot, opts, cfg, diff) {
+ 
+   // ③ EXEMPT：skip + reason 声明 → 须受信授权记录；glob 只筛候选不作授权
+   const skipRaw = meta.values['x-tdd-e2e.skip'];
+   const skipReason = meta.values['x-tdd-e2e.skip_reason'];
+   const skipDeclared = (skipRaw === true || skipRaw === 'true')
+     && typeof skipReason === 'string' && skipReason.trim() !== '';
+   if (skipDeclared) {
+     const auth = checkAuthorization(cfg.allowlist, c.name, dir, c.touched);
+     if (auth.ok) {
+       out.status = 'EXEMPT';
++      out.auth = auth;
+       out.reason = `exempt: authorized by ${auth.approver} (reviewed snapshot ${auth.snapshot.slice(0, 12)}…, skip "${skipReason.trim()}")`;
+       return out;
+     }
+     out.status = 'FAIL';
+     out.reason = auth.stale
+       ? 'authorization-stale: reviewed snapshot hash mismatch or scope not covered (authorization invalidated)'
+       : 'unauthorized-skip: skip declared without a trusted authorization record (globs do not authorize)';
+     return out;
+   }
+ 
+@@ -806,23 +867,26 @@ function finishJudge(p, projectRoot, cfg, fpHash, policyVersion) {
+   const dir = changeDirOf(projectRoot, p.name);
+   const failures = [];
+   const diagnostics = [];
+ 
+   // ⑤ 快照绑定（裁定 3：内容复验在本层，verifyBundle 只做结构校验）
+   let bound = { ok: false, reason: 'fingerprint-failed: planning hash unavailable' };
+   try {
+     const planningHash = computePlanningHash(dir);
+     const contentHash = computeContentHash(fpHash, planningHash);
+     const inputKeyHash = combineInputKey(contentHash, policyVersion);
++    p.inputKeyHash = inputKeyHash;
+     bound = findBoundBundle(dir, inputKeyHash);
++    p.boundBundle = bound.ok ? bound.bundleDir : null;
+   } catch (e) {
+     bound = { ok: false, reason: `fingerprint-failed: ${e.message}` };
++    p.boundBundle = null;
+   }
+   if (!bound.ok) failures.push(bound.reason);
+ 
+   // ⑥ 台账对账（skip_specs 只免场景对账，不免项目级 e2e；
+   // enforce: all-changes = 全员收测试门禁，但不强求无 tests 工件的 schema 补台账）
+   const skipSpecs = p.meta.values['skip_specs'] === true || p.meta.values['skip_specs'] === 'true';
+   const ledgerOwed = p.effective === 'tdd-driven';
+   const ledger = ledgerOwed
+     ? reconcileLedger(dir, skipSpecs)
+     : { verdict: 'na', failures: [], diagnostics: [] };
+@@ -895,36 +959,40 @@ function decideRerun(diff, judged) {
+   }
+   return { demand: true, why: '' };
+ }
+ 
+ /**
+  * 权威重跑（裁定 1）：只接受 trusted 源命令（config → package-json）；发现链只落到
+  * change-metadata → FAIL no-trusted-command（staging 记录 commandSource 仅信息性，不作信任）。
+  * 前后指纹不一致 → stale-inputs 作废；超时 = 红。
+  */
+ async function executeProjectRun(opts, projectRoot, cfg, demand, judged, fpArgs) {
+-  const base = { status: null, reason: '', fpHash: null };
++  const base = { status: null, reason: '', fpHash: null, policyFile: null };
+   const merged = {};
+   for (const p of judged) {
+     if (p.meta && p.meta.values) Object.assign(merged, p.meta.values);
+   }
+   const disc = discoverCommand({ projectRoot, changeMetadata: merged });
+-  const policyVersion = (() => {
++  const policyFile = (() => {
+     const file = disc.source === 'config' ? 'tdd-e2e.config.json'
+       : disc.source === 'package-json' ? 'package.json' : null;
+-    if (!file) return null;
++    return file;
++  })();
++  const policyVersion = (() => {
++    if (!policyFile) return null;
+     try {
+-      return createHash('sha256').update(readFileSync(path.join(projectRoot, file))).digest('hex');
++      return createHash('sha256').update(readFileSync(path.join(projectRoot, policyFile))).digest('hex');
+     } catch {
+       return null;
+     }
+   })();
++  base.policyFile = policyFile;
+ 
+   if (!demand) {
+     let fp;
+     try {
+       fp = await computeInputKeyV1(fpArgs);
+     } catch (e) {
+       return { ...base, status: 'FAIL', error: 'fingerprint-failed', reason: `fingerprint-failed: ${e.message}`, policyVersion };
+     }
+     return {
+       ...base,
+@@ -994,44 +1062,48 @@ async function executeProjectRun(opts, projectRoot, cfg, demand, judged, fpArgs)
+ function aggregateOf(projectRun, judged) {
+   const statuses = judged.map((p) => p.status);
+   if (projectRun.status === 'FAIL' || statuses.includes('FAIL')) return 'FAIL';
+   if (statuses.includes('EXEMPT')) return 'EXEMPT'; // 豁免是独立结果，不与测试绿混记
+   if (projectRun.status === 'PASS') return 'PASS';
+   return 'NOT_APPLICABLE'; // SKIP-EXEC + 无 FAIL/EXEMPT 项（含空集合）
+ }
+ 
+ // ---------- 主流程 ----------
+ 
+-async function runLint(opts) {
++/**
++ * 完整判定（--gate 与 --archive-gate 共用的判定路径；①→⑦ 全链见文件头）。
++ * 返回 {obj, code}（runLint 原样输出，保持 --gate 输出不变）；成功路径附 ctx 供受管归档复用。
++ */
++async function judgeAll(opts) {
+   const projectRoot = path.resolve(opts.project);
+ 
+   let cfg;
+   try {
+     cfg = loadProjectConfig(projectRoot);
+   } catch (e) {
+-    return emit(opts, hardFail(e.code ?? 'invalid-config', e.message), 1);
++    return { obj: hardFail(e.code ?? 'invalid-config', e.message), code: 1 };
+   }
+   if (cfg.enforce !== null && !VALID_ENFORCE.has(cfg.enforce)) {
+-    return emit(opts, hardFail('invalid-config', `invalid enforce value: ${cfg.enforce} (expected tdd-driven-only | all-changes)`), 1);
++    return { obj: hardFail('invalid-config', `invalid enforce value: ${cfg.enforce} (expected tdd-driven-only | all-changes)`), code: 1 };
+   }
+ 
+   let diff;
+   try {
+     diff = resolveDiff(projectRoot, opts.base);
+   } catch (e) {
+-    if (e instanceof UsageError) return emit(opts, { error: 'invalid-args', message: e.message }, 2);
+-    return emit(opts, hardFail('diff-failed', e.message), 1);
++    if (e instanceof UsageError) return { obj: { error: 'invalid-args', message: e.message }, code: 2 };
++    return { obj: hardFail('diff-failed', e.message), code: 1 };
+   }
+ 
+   const set = buildInspectionSet(projectRoot, diff, opts.change);
+   if (opts.change !== null && !existsSync(changeDirOf(projectRoot, opts.change))) {
+-    return emit(opts, hardFail('change-not-found', `change not found: ${opts.change}` , diff.warnings), 1);
++    return { obj: hardFail('change-not-found', `change not found: ${opts.change}`, diff.warnings), code: 1 };
+   }
+ 
+   // ①②③
+   const judged = set.map((c) => preJudge(c, projectRoot, opts, cfg, diff));
+ 
+   // ④ 项目级重跑（docs-only / 全 EXEMPT 免重跑；裁定 1 的 trusted 源执法点）
+   const decision = decideRerun(diff, judged);
+   opts.rerunWaivedWhy = decision.why;
+   const fpArgs = { projectRoot, planningRoot: projectRoot, include: cfg.include ?? [] };
+   const projectRun = await executeProjectRun(opts, projectRoot, cfg, decision.demand, judged, fpArgs);
+@@ -1057,40 +1129,384 @@ async function runLint(opts) {
+     finishJudge(p, projectRoot, cfg, projectRun.fpHash ?? (await computeInputKeyV1(fpArgs)).hash, projectRun.policyVersion ?? null);
+   }
+ 
+   const changes = judged.map((p) => {
+     const entry = { name: p.name, status: p.status, reason: p.reason };
+     if (p.diagnostics.length > 0) entry.diagnostics = p.diagnostics;
+     return entry;
+   });
+ 
+   const aggregate = aggregateOf(projectRun, judged);
+-  return emit(opts, {
+-    aggregate,
+-    projectRun: projectRunOut,
+-    changes,
+-    base: diff.base,
+-    warnings: diff.warnings,
+-  }, aggregate === 'FAIL' ? 1 : 0);
++  return {
++    obj: {
++      aggregate,
++      projectRun: projectRunOut,
++      changes,
++      base: diff.base,
++      warnings: diff.warnings,
++    },
++    code: aggregate === 'FAIL' ? 1 : 0,
++    ctx: { projectRoot, cfg, diff, set, judged, projectRun, projectRunOut, fpArgs },
++  };
++}
++
++async function runLint(opts) {
++  const { obj, code } = await judgeAll(opts);
++  return emit(opts, obj, code);
++}
++
++// ---------- 受管归档（--archive-gate --execute，契约三"已同步后移动"） ----------
++
++/** 归档日期前缀（本地时区 YYYY-MM-DD，对齐 src/core/archive.ts formatLocalDate）。 */
++function formatLocalDate(d = new Date()) {
++  const pad = (n) => String(n).padStart(2, '0');
++  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
++}
++
++// 已带 YYYY-MM-DD- 前缀的 change 名不再重复加（对齐 src/core/archive.ts #1309 先例）。
++const ARCHIVE_DATE_PREFIX_PATTERN = /^\d{4}-\d{2}-\d{2}-/;
++
++function relPosix(projectRoot, abs) {
++  return path.relative(projectRoot, abs).split(path.sep).join('/');
++}
++
++/** 当前策略版本 hash（与判定/收尾同口径：sha256(策略文件内容)）。 */
++function currentPolicyVersion(projectRoot, policyFile) {
++  if (!policyFile) return null;
++  try {
++    return createHash('sha256').update(readFileSync(path.join(projectRoot, policyFile))).digest('hex');
++  } catch {
++    return null;
++  }
++}
++
++/**
++ * ② 快照复验（契约三）：受测快照 == 当前受检树，防判定后编辑——重算组合键 v1 与判定绑定比对。
++ * 已绑定 bundle（PASS / skip_specs NOT_APPLICABLE）= 组合键重算一致 ∧ bundle 仍可复用；
++ * EXEMPT = 受信授权仍有效（受审快照 == 当前规划面）；out-of-scope 无受测快照 → 空过。
++ */
++async function reverifySnapshot({ projectRoot, changeDir, p, cfg, fpArgs, projectRun }) {
++  if (p.boundBundle !== null) {
++    let inputKeyHash;
++    try {
++      const fp = await computeInputKeyV1(fpArgs);
++      const planningHash = computePlanningHash(changeDir);
++      inputKeyHash = combineInputKey(
++        computeContentHash(fp.hash, planningHash),
++        currentPolicyVersion(projectRoot, projectRun.policyFile),
++      );
++    } catch (e) {
++      return { ok: false, reason: `snapshot-recheck: ${e.message}` };
++    }
++    if (inputKeyHash !== p.inputKeyHash) {
++      return {
++        ok: false,
++        reason: 'snapshot-recheck: combined input key recomputed after the judgment no longer matches the bound snapshot (post-judgment edit detected)',
++      };
++    }
++    if (!verifyBundle(p.boundBundle, inputKeyHash).reusable) {
++      return { ok: false, reason: 'snapshot-recheck: the bound run bundle is no longer reusable' };
++    }
++    return { ok: true, inputKeyHash, bundle: path.relative(changeDir, p.boundBundle).split(path.sep).join('/') };
++  }
++  if (p.auth) {
++    const auth = checkAuthorization(cfg.allowlist, p.name, changeDir, p.touched ?? []);
++    if (!auth.ok || auth.snapshot !== p.auth.snapshot) {
++      return {
++        ok: false,
++        reason: 'snapshot-recheck: EXEMPT authorization no longer matches the current planning surface (post-judgment edit detected)',
++      };
++    }
++    return { ok: true, inputKeyHash: null, bundle: null };
++  }
++  return { ok: true, inputKeyHash: null, bundle: null }; // out-of-scope：无受测快照可比
++}
++
++/** 去 ATX 闭合 # 串后 trim（requirement 头/节名归一化，对齐核心 normalizeRequirementName）。 */
++function stripClose(text) {
++  return text.replace(/[ \t]+#+[ \t]*$/, '').trim();
++}
++
++const DELTA_SECTION_RE = /^(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements$/i;
++const REQUIREMENT_HEADER_RE = /^###\s*Requirement:\s*(.+)$/i;
++const REMOVED_BULLET_RE = /^\s*[-*+]\s*`?###\s*Requirement:\s*(.+?)`?\s*$/;
++const FROM_LINE_RE = /^\s*[-*+]?\s*FROM:\s*`?###\s*Requirement:\s*(.+?)`?\s*$/;
++const TO_LINE_RE = /^\s*[-*+]?\s*TO:\s*`?###\s*Requirement:\s*(.+?)`?\s*$/;
++
++/**
++ * delta 节解析（只读子集，对齐 src/core/parsers/requirement-blocks.ts 语义）：
++ * ADDED/MODIFIED = `### Requirement:` 头；REMOVED = 头或 bullet 形式；RENAMED = FROM:/TO: 配对。
++ * 非 delta 节下的 requirement 不是操作（核心同判：orphaned 不应用）。
++ */
++function parseDeltaSections(text) {
++  const lines = text.replace(/\r\n?/g, '\n').split('\n');
++  const mask = buildFenceMask(lines);
++  const out = { added: [], modified: [], removed: [], renamed: [], hasDelta: false };
++  let section = null;
++  let pendingFrom = null;
++  for (let i = 0; i < lines.length; i++) {
++    if (mask[i]) continue;
++    const line = lines[i];
++    const h2 = /^##\s+(.+)$/.exec(line);
++    if (h2) {
++      const m = DELTA_SECTION_RE.exec(stripClose(h2[1]));
++      section = m ? m[1].toUpperCase() : null;
++      if (m) out.hasDelta = true;
++      pendingFrom = null;
++      continue;
++    }
++    if (section === null) continue;
++    if (section === 'ADDED' || section === 'MODIFIED' || section === 'REMOVED') {
++      const req = REQUIREMENT_HEADER_RE.exec(line);
++      const bullet = section === 'REMOVED' ? REMOVED_BULLET_RE.exec(line) : null;
++      const name = req ? stripClose(req[1]) : bullet ? stripClose(bullet[1]) : null;
++      if (name !== null) {
++        if (section === 'ADDED') out.added.push(name);
++        else if (section === 'MODIFIED') out.modified.push(name);
++        else out.removed.push(name);
++      }
++      continue;
++    }
++    const from = FROM_LINE_RE.exec(line);
++    const to = TO_LINE_RE.exec(line);
++    if (from) pendingFrom = stripClose(from[1]);
++    else if (to && pendingFrom !== null) {
++      out.renamed.push({ from: pendingFrom, to: stripClose(to[1]) });
++      pendingFrom = null;
++    }
++  }
++  return out;
++}
++
++/** 主 spec 的 requirement 头全集（围栏外 `### Requirement:` 头，归一化名）。 */
++function collectRequirementNames(text) {
++  const lines = text.replace(/\r\n?/g, '\n').split('\n');
++  const mask = buildFenceMask(lines);
++  const names = new Set();
++  for (let i = 0; i < lines.length; i++) {
++    if (mask[i]) continue;
++    const m = REQUIREMENT_HEADER_RE.exec(lines[i]);
++    if (m) names.add(stripClose(m[1]));
++  }
++  return names;
++}
++
++/**
++ * ③ sync 完整性校验（契约三）：delta→主 spec 的同步是 agent 前置工作，此处只读校验——
++ * ADDED/MODIFIED（与 RENAMED TO）的 requirement 头须已存在于主 spec，REMOVED（与 RENAMED FROM）
++ * 须已消失（"requirement 头文本是否存在/一致"）；显式 skip_specs 跳过。
++ * 部分完成/未完成 = error:'sync-incomplete'，不移动。
++ */
++function checkSyncCompleteness(projectRoot, changeDir, meta) {
++  const skipSpecs = meta?.values?.['skip_specs'] === true || meta?.values?.['skip_specs'] === 'true';
++  if (skipSpecs) return { ok: true, reason: '' };
++  const missing = [];
++  const lingering = [];
++  const files = [];
++  walkFiles(path.join(changeDir, 'specs'), '', files); // rel 相对 specs/
++  for (const rel of files.sort()) {
++    if (!rel.endsWith('.md')) continue;
++    const plan = parseDeltaSections(readFileSync(path.join(changeDir, 'specs', rel), 'utf8'));
++    if (!plan.hasDelta) continue;
++    let mainNames = new Set();
++    try {
++      mainNames = collectRequirementNames(readFileSync(path.join(projectRoot, 'openspec', 'specs', rel), 'utf8'));
++    } catch {
++      /* 主 spec 缺失 → 空集（全部未合入） */
++    }
++    for (const name of [...plan.added, ...plan.modified, ...plan.renamed.map((r) => r.to)]) {
++      if (!mainNames.has(name)) missing.push(name);
++    }
++    for (const name of [...plan.removed, ...plan.renamed.map((r) => r.from)]) {
++      if (mainNames.has(name)) lingering.push(name);
++    }
++  }
++  if (missing.length === 0 && lingering.length === 0) return { ok: true, reason: '' };
++  const parts = [];
++  if (missing.length > 0) parts.push(`not merged into main specs: ${missing.join(', ')}`);
++  if (lingering.length > 0) parts.push(`still present in main specs (removal/rename not applied): ${lingering.join(', ')}`);
++  return {
++    ok: false,
++    reason: `sync-incomplete: specs delta is not fully synced (${parts.join('; ')}); sync before archiving (or set skip_specs)`,
++  };
++}
++
++/**
++ * 归档记录（可审计）：写入 change 目录 evidence/archive-record.json，随移动原子落入归档目录。
++ * EXEMPT 判定必带豁免标记与授权引用（身份＋受审快照＋范围＋批准人）。
++ */
++function buildArchiveRecord({ change, archiveName, projectRoot, dest, p, recheck }) {
++  return {
++    recordType: 'tdd-e2e-archive-record',
++    version: 1,
++    change,
++    archivedAs: archiveName,
++    target: relPosix(projectRoot, dest),
++    archivedAt: new Date().toISOString(),
++    judgment: { status: p.status, reason: p.reason },
++    exemption: p.status === 'EXEMPT'
++      ? {
++          exempt: true,
++          skipReason: String(p.meta?.values?.['x-tdd-e2e.skip_reason'] ?? ''),
++          authorization: p.auth
++            ? { change: p.auth.change, snapshot: p.auth.snapshot, scope: p.auth.scope, approver: p.auth.approver }
++            : null,
++        }
++      : null,
++    snapshot: recheck.inputKeyHash ? { inputKeyHash: recheck.inputKeyHash, bundle: recheck.bundle } : null,
++  };
++}
++
++function writeArchiveRecord(changeDir, record) {
++  const file = path.join(changeDir, 'evidence', 'archive-record.json');
++  try {
++    mkdirSync(path.dirname(file), { recursive: true });
++    writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
++    return file;
++  } catch (e) {
++    throw fail('record-failed', `archive record write failed: ${e.message}`);
++  }
++}
++
++/**
++ * ④ 移动（对齐核心 rename 回退先例 src/core/archive.ts moveDirectory）：先 rename 到私有兄弟名，
++ * 再 rename 落目标；第二步失败则 rename 回退（源目录必须完整），回退失败则明示保留路径。
++ * 同文件系统 rename（无复制半态）；目标被并发占用（ENOTEMPTY/EEXIST）→ archive-target-exists。
++ */
++function moveChangeDir(src, dest) {
++  const staged = path.join(path.dirname(src), `.e2e-move-${randomBytes(4).toString('hex')}`);
++  try {
++    renameSync(src, staged);
++  } catch (e) {
++    throw fail('move-failed', `move failed before staging (${e.message}); source left intact`);
++  }
++  try {
++    renameSync(staged, dest);
++  } catch (e) {
++    // 第二步失败 → rename 回退（源目录必须完整）；回退失败 → 明示保留路径供恢复
++    const isTargetTaken = e.code === 'ENOTEMPTY' || e.code === 'EEXIST';
++    try {
++      renameSync(staged, src);
++    } catch (rollbackError) {
++      throw fail('move-failed', `move failed (${e.message}) and rollback failed (${rollbackError.message}); source retained at ${staged}`);
++    }
++    throw fail(
++      isTargetTaken ? 'archive-target-exists' : 'move-failed',
++      isTargetTaken ? `archive target appeared while moving: ${dest}` : `move failed (${e.message}); rolled back, source intact`,
++    );
++  }
++}
++
++/**
++ * 受管归档（契约三）：①完整判定（含重跑，复用 --gate 单 change 路径；判定红 = 拒绝）
++ * → ②快照复验 → ③sync 完整性校验 → ④移动（预检/no-clobber/日期前缀/持锁/失败回退）。
++ * 退出码 0 = 归档完成；任何失败即退出不留半态。
++ */
++async function runArchive(opts) {
++  const change = opts.change;
++  const res = await judgeAll(opts);
++  const failArchive = (code, error, message, extra = {}) =>
++    emit(opts, { archive: 'FAIL', change, error, message, ...extra }, code);
++
++  if (!res.ctx) {
++    return failArchive(res.code, res.obj.error, res.obj.message);
++  }
++
++  const { projectRoot, cfg, judged, projectRun, projectRunOut, fpArgs } = res.ctx;
++  const p = judged.find((x) => x.name === change);
++  const judgment = p ? { name: p.name, status: p.status, reason: p.reason } : null;
++
++  // ① 判定红 → 不移动（完整判定含重跑：重跑红同样拦）
++  if (!p || p.status === 'FAIL' || projectRun.status === 'FAIL') {
++    const why = !p
++      ? 'change judgment missing'
++      : p.status === 'FAIL'
++        ? `change judgment red: ${p.reason}`
++        : `authoritative rerun red: ${projectRun.reason}`;
++    return failArchive(1, 'judgment-red', `refusing to archive: ${why}`, { judgment, projectRun: projectRunOut });
++  }
++
++  const changeDir = changeDirOf(projectRoot, change);
++  const archiveDir = path.join(projectRoot, 'openspec', 'changes', 'archive');
++  const archiveName = ARCHIVE_DATE_PREFIX_PATTERN.test(change) ? change : `${formatLocalDate()}-${change}`;
++  const dest = path.join(archiveDir, archiveName);
++
++  let lockPath = null;
++  let recordWritten = false;
++  let moved = false;
++  try {
++    // 复验到移动间持 run lock（防并发写入；EEXIST 即忙）
++    try {
++      lockPath = acquireRunLock(changeDir);
++    } catch (e) {
++      return failArchive(1, e.code ?? 'run-locked', e.message, { judgment });
++    }
++
++    // ② 快照复验（受测快照 == 当前受检树，重算组合键比对）
++    const recheck = await reverifySnapshot({ projectRoot, changeDir, p, cfg, fpArgs, projectRun });
++    if (!recheck.ok) return failArchive(1, 'snapshot-recheck-failed', recheck.reason, { judgment });
++
++    // ③ sync 完整性（已同步后移动；部分完成即中止）
++    const sync = checkSyncCompleteness(projectRoot, changeDir, p.meta);
++    if (!sync.ok) return failArchive(1, 'sync-incomplete', sync.reason, { judgment });
++
++    // ④ 移动阶段无半态：目标预检 → 归档记录 → rename（失败回退）
++    if (existsSync(dest)) {
++      return failArchive(1, 'archive-target-exists', `archive target already exists: ${relPosix(projectRoot, dest)}`, { judgment });
++    }
++    mkdirSync(archiveDir, { recursive: true });
++    const record = buildArchiveRecord({ change, archiveName, projectRoot, dest, p, recheck });
++    writeArchiveRecord(changeDir, record);
++    recordWritten = true;
++    moveChangeDir(changeDir, dest);
++    moved = true;
++
++    return emit(opts, {
++      archive: 'done',
++      change,
++      archivedAs: archiveName,
++      target: relPosix(projectRoot, dest),
++      record: `${relPosix(projectRoot, dest)}/evidence/archive-record.json`,
++      judgment,
++      projectRun: projectRunOut,
++      exemption: record.exemption,
++      warnings: res.obj.warnings,
++    }, 0);
++  } catch (e) {
++    // 失败即退出不留半态：回退后的源目录移除归档记录残片（源目录完整）
++    if (recordWritten && !moved && existsSync(changeDir)) {
++      try {
++        rmSync(path.join(changeDir, 'evidence', 'archive-record.json'), { force: true });
++      } catch {
++        /* 尽力清理 */
++      }
++    }
++    return failArchive(1, e.code ?? 'internal-error', e.message, { judgment });
++  } finally {
++    if (lockPath !== null) {
++      releaseRunLock(changeDir);
++      if (moved) releaseRunLock(dest); // 锁文件随移动落入目标，一并释放
++    }
++  }
+ }
+ 
+ async function main() {
+   const argv = process.argv.slice(2);
+   let opts;
+   try {
+     opts = parseArgs(argv);
+   } catch (e) {
+     const json = argv.includes('--json');
+     return emit({ json }, { error: 'invalid-args', message: e.message }, 2);
+   }
+   try {
+-    return await runLint(opts);
++    return opts.archiveGate ? await runArchive(opts) : await runLint(opts);
+   } catch (e) {
+     return emit(opts, hardFail(e?.code ?? 'internal-error', e?.message ?? String(e)), 1);
+   }
+ }
+ 
+ main().then((code) => {
+   process.exitCode = code;
+ }).catch((e) => {
+   process.stderr.write(`e2e-lint: internal error: ${e?.stack ?? e}\n`);
+   process.exitCode = 1;
+diff --git a/test/extensions/tdd-e2e-archive.test.ts b/test/extensions/tdd-e2e-archive.test.ts
+new file mode 100644
+index 0000000..6c45d96
+--- /dev/null
++++ b/test/extensions/tdd-e2e-archive.test.ts
+@@ -0,0 +1,477 @@
++// test/extensions/tdd-e2e-archive.test.ts
++// e2e-lint --archive-gate --execute 受管归档（Task 6；E2 生命周期，设计 §6.3 契约三"已同步后移动"）：
++// ①完整判定（含重跑，复用 --gate 单 change 路径）→ ②快照复验（受测快照 == 当前受检树，重算组合键比对）
++// → ③sync 完整性校验（specs delta 已合入主 spec 或显式 skip_specs；部分完成 = error:'sync-incomplete'）
++// → ④移动（目标预检 / no-clobber / 日期前缀 YYYY-MM-DD-<name> 不重复加 / 复验-移动持 run lock / 失败回退）。
++// 退出码 0 = 归档完成；判定红 / 快照复验拒绝 / sync 未完成 / 目标占用 / 移动失败 / 锁忙 = exit 1 且不移动。
++// EXEMPT 归档可继续，但 evidence/archive-record.json 必带豁免标记与授权引用（可审计）。
++import { it, expect, afterAll } from 'vitest';
++import { spawnSync, execSync } from 'node:child_process';
++import * as fs from 'node:fs';
++import * as os from 'node:os';
++import * as path from 'node:path';
++import { computePlanningHash } from '../../extensions/tdd-e2e/scripts/lib/bundle.mjs';
++
++const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
++const lintScript = path.join(repoRoot, 'extensions', 'tdd-e2e', 'scripts', 'e2e-lint.mjs');
++const gateScript = path.join(repoRoot, 'extensions', 'tdd-e2e', 'scripts', 'e2e-gate.mjs');
++
++const tempDirs: string[] = [];
++afterAll(() => {
++  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
++});
++
++function git(root: string, args: string): void {
++  execSync(`git ${args}`, { cwd: root, stdio: 'pipe' });
++}
++function headSha(root: string): string {
++  return execSync('git rev-parse HEAD', { cwd: root, encoding: 'utf8' }).trim();
++}
++function write(root: string, rel: string, content: string): void {
++  const abs = path.join(root, rel);
++  fs.mkdirSync(path.dirname(abs), { recursive: true });
++  fs.writeFileSync(abs, content);
++}
++function commitAll(root: string, msg: string): void {
++  git(root, 'add -A');
++  git(root, `-c user.email=t@t -c user.name=t commit -qm "${msg}"`);
++}
++
++interface ProjectOpts {
++  config?: unknown; // 对象则 JSON 序列化；字符串则原样写入
++  pkg?: unknown;
++  files?: Record<string, string>;
++}
++
++function makeProject(opts: ProjectOpts = {}): string {
++  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-archive-'));
++  tempDirs.push(root);
++  write(root, 'src/a.ts', 'export const a = 1;\n');
++  write(root, 'README.md', '# demo\n');
++  if (opts.config !== undefined) {
++    write(root, 'tdd-e2e.config.json', typeof opts.config === 'string' ? opts.config : JSON.stringify(opts.config));
++  }
++  if (opts.pkg !== undefined) {
++    write(root, 'package.json', typeof opts.pkg === 'string' ? opts.pkg : JSON.stringify(opts.pkg));
++  }
++  for (const [rel, content] of Object.entries(opts.files ?? {})) write(root, rel, content);
++  git(root, 'init -q -b main');
++  commitAll(root, 'init');
++  return root;
++}
++
++const GREEN_CMD = 'node -e "process.exit(0)"';
++const COUNTER_CMD = `node -e "require('fs').appendFileSync('ran.log','x')"`;
++const SKIP_META = 'schema: tdd-driven\nx-tdd-e2e.skip: true\nx-tdd-e2e.skip_reason: upstream flake\n';
++
++// ---- specs delta 工件 ----
++
++const SPEC_DELTA = [
++  '## ADDED Requirements',
++  '',
++  '### Requirement: Echo behavior',
++  'Users SHALL echo input.',
++  '',
++  '#### Scenario: Basic echo',
++  '- **WHEN** input is given',
++  '- **THEN** it is echoed',
++  '',
++  '#### Scenario: Empty input',
++  '- **WHEN** input is empty',
++  '- **THEN** nothing is echoed',
++  '',
++].join('\n');
++
++// 两需求各一场景（sync 部分完成用例）
++const SPEC_TWO_REQ = [
++  '## ADDED Requirements',
++  '',
++  '### Requirement: Echo behavior',
++  'Users SHALL echo input.',
++  '',
++  '#### Scenario: Basic echo',
++  '- **WHEN** input is given',
++  '- **THEN** it is echoed',
++  '',
++  '### Requirement: Empty handling',
++  'Users SHALL handle empty input.',
++  '',
++  '#### Scenario: Empty input',
++  '- **WHEN** input is empty',
++  '- **THEN** nothing is echoed',
++  '',
++].join('\n');
++
++// ADDED 一条 + REMOVED 一条（REMOVED 已清/未清用例）
++const SPEC_ADD_REMOVE = [
++  '## ADDED Requirements',
++  '',
++  '### Requirement: Echo behavior',
++  'Users SHALL echo input.',
++  '',
++  '#### Scenario: Basic echo',
++  '- **WHEN** input is given',
++  '- **THEN** it is echoed',
++  '',
++  '## REMOVED Requirements',
++  '',
++  '### Requirement: Old behavior',
++  '',
++].join('\n');
++
++const SPEC_ZERO_SCENARIO = [
++  '## ADDED Requirements',
++  '',
++  '### Requirement: Echo behavior',
++  'Users SHALL echo input.',
++  '',
++].join('\n');
++
++const LEDGER_HEADER = [
++  '# Tests',
++  '',
++  '| 能力 | 需求 | 场景 | 用例 | 测试路径 | 状态 |',
++  '| ---- | ---- | ---- | ---- | -------- | ---- |',
++].join('\n');
++
++const LEDGER_GREEN = [
++  LEDGER_HEADER,
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / Basic echo` | happy | `tests/echo.test.ts#basic` | 绿 |',
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / Empty input` | edge | `tests/echo.test.ts#empty` | 绿 |',
++  '',
++].join('\n');
++
++const LEDGER_TWO = [
++  LEDGER_HEADER,
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / Basic echo` | happy | `tests/echo.test.ts#basic` | 绿 |',
++  '| `cap` | `### Requirement: Empty handling` | `#Empty handling / Empty input` | edge | `tests/echo.test.ts#empty` | 绿 |',
++  '',
++].join('\n');
++
++const LEDGER_ONE = [
++  LEDGER_HEADER,
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / Basic echo` | happy | `tests/echo.test.ts#basic` | 绿 |',
++  '',
++].join('\n');
++
++/** 主 spec（openspec/specs/<capability>/spec.md）：sync 完整性校验的比对对象（只看 requirement 头）。 */
++function mainSpec(...names: string[]): string {
++  return [
++    '# cap',
++    '',
++    '## Purpose',
++    '',
++    'Main spec for cap.',
++    '',
++    '## Requirements',
++    '',
++    ...names.flatMap((n) => [`### Requirement: ${n}`, `Users SHALL ${n.toLowerCase()}.`, '']),
++  ].join('\n');
++}
++
++/** 归档日期前缀（本地时区 YYYY-MM-DD，与 src/core/archive.ts formatLocalDate 同语义）。 */
++function datePrefix(): string {
++  const d = new Date();
++  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
++}
++
++interface ChangeOpts {
++  meta?: string | null;
++  spec?: string | null;
++  ledger?: string | null;
++  tasks?: string | null;
++}
++
++function addChange(root: string, name: string, opts: ChangeOpts = {}): void {
++  const base = `openspec/changes/${name}`;
++  if (opts.meta !== null) write(root, `${base}/.openspec.yaml`, opts.meta ?? 'schema: tdd-driven\n');
++  if (opts.spec !== null) write(root, `${base}/specs/cap/spec.md`, opts.spec ?? SPEC_DELTA);
++  if (opts.ledger !== null) write(root, `${base}/tests/ledger.md`, opts.ledger ?? LEDGER_GREEN);
++  if (opts.tasks !== null) write(root, `${base}/tasks.md`, opts.tasks ?? '- [x] 1.1 tests written\n');
++}
++
++function finalize(root: string, change = 'c1'): { code: number | null; stdout: string } {
++  const r = spawnSync(process.execPath, [gateScript, '--change', change, '--project', root, '--finalize', '--json'], {
++    encoding: 'utf-8',
++    env: { ...process.env, CI: '' },
++  });
++  return { code: r.status, stdout: r.stdout ?? '' };
++}
++
++interface ArchiveRun {
++  code: number | null;
++  stdout: string;
++  stderr: string;
++  json: any;
++}
++
++function runArchive(args: string[]): ArchiveRun {
++  const argv = args.includes('--json') ? args : [...args, '--json'];
++  const r = spawnSync(process.execPath, [lintScript, ...argv], {
++    encoding: 'utf-8',
++    env: { ...process.env, CI: '' },
++  });
++  const stdout = r.stdout ?? '';
++  let json: unknown = null;
++  try {
++    json = JSON.parse(stdout);
++  } catch {
++    /* 非 JSON 输出时保持 null */
++  }
++  return { code: r.status, stdout, stderr: r.stderr ?? '', json };
++}
++
++/** 目录树相对路径清单（排序），用于"源目录完整/原样"断言。 */
++function walkRel(root: string): string[] {
++  const out: string[] = [];
++  const visit = (dir: string, rel: string): void => {
++    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
++      const r = rel ? `${rel}/${e.name}` : e.name;
++      if (e.isDirectory()) visit(path.join(dir, e.name), r);
++      else out.push(r);
++    }
++  };
++  visit(root, '');
++  return out.sort();
++}
++
++/**
++ * 整备 change：change 工件 + （可选）主 spec + 绿 bundle 入库。
++ * 返回 init 提交 sha 作 --base（diff 覆盖 change/主 spec/bundle，强制重跑路径）。
++ */
++function readyChange(opts: {
++  name?: string;
++  meta?: string | null;
++  spec?: string | null;
++  ledger?: string | null;
++  main?: string | null;
++  config?: unknown;
++} = {}): { proj: string; base: string; name: string } {
++  const name = opts.name ?? 'c1';
++  const proj = makeProject({ config: opts.config ?? { command: GREEN_CMD } });
++  const base = headSha(proj);
++  addChange(proj, name, { meta: opts.meta, spec: opts.spec, ledger: opts.ledger });
++  if (opts.main !== null) write(proj, 'openspec/specs/cap/spec.md', opts.main ?? mainSpec('Echo behavior'));
++  commitAll(proj, 'add change');
++  expect(finalize(proj, name).code).toBe(0);
++  commitAll(proj, 'commit bundle');
++  return { proj, base, name };
++}
++
++// ---------- ① 判定绿 → 执行移动 ----------
++
++it('判定绿 → 执行移动，目录落到 archive/YYYY-MM-DD-<name>，归档记录随行', async () => {
++  const { proj, base } = readyChange();
++  const r = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', proj, '--base', base]);
++  expect(r.code).toBe(0);
++  const j = r.json;
++  expect(j.archive).toBe('done');
++  expect(j.judgment.status).toBe('PASS');
++  const target = `openspec/changes/archive/${datePrefix()}-c1`;
++  expect(j.target).toBe(target);
++  expect(j.archivedAs).toBe(`${datePrefix()}-c1`);
++  expect(fs.existsSync(path.join(proj, target))).toBe(true); // 目录落到 archive/
++  expect(fs.existsSync(path.join(proj, 'openspec', 'changes', 'c1'))).toBe(false); // 源已移走
++
++  // 归档记录随行（evidence/archive-record.json = 归档记录载体，测试钉住）
++  const record = JSON.parse(fs.readFileSync(path.join(proj, target, 'evidence', 'archive-record.json'), 'utf8'));
++  expect(record.change).toBe('c1');
++  expect(record.archivedAs).toBe(`${datePrefix()}-c1`);
++  expect(record.judgment.status).toBe('PASS');
++  expect(record.exemption).toBeNull();
++  expect(record.snapshot.inputKeyHash).toMatch(/^[0-9a-f]{64}$/);
++  expect(fs.existsSync(path.join(proj, target, record.snapshot.bundle))).toBe(true); // bundle 随行可审计
++});
++
++// ---------- 日期前缀语义（对齐 src/core/archive.ts 先例：已带前缀不重复加） ----------
++
++it('日期前缀语义：change 名已带 YYYY-MM-DD- 前缀 → 归档名不重复加', async () => {
++  const { proj, base } = readyChange({ name: '2026-11-27-early' });
++  const r = runArchive(['--archive-gate', '--change', '2026-11-27-early', '--execute', '--project', proj, '--base', base]);
++  expect(r.code).toBe(0);
++  expect(r.json.archivedAs).toBe('2026-11-27-early'); // 不加第二段日期
++  expect(fs.existsSync(path.join(proj, 'openspec/changes/archive/2026-11-27-early'))).toBe(true);
++  expect(fs.existsSync(path.join(proj, `openspec/changes/archive/${datePrefix()}-2026-11-27-early`))).toBe(false);
++});
++
++// ---------- ③ 移动阶段：no-clobber / 失败回退 ----------
++
++it('目标已存在 → no-clobber 拒绝，源目录原样保留', async () => {
++  const { proj, base } = readyChange();
++  const target = `openspec/changes/archive/${datePrefix()}-c1`;
++  write(proj, `${target}/marker.txt`, 'pre-existing\n'); // 预置同名归档
++  const before = walkRel(path.join(proj, 'openspec/changes/c1'));
++  const r = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', proj, '--base', base]);
++  expect(r.code).toBe(1);
++  expect(r.json.error).toBe('archive-target-exists');
++  expect(walkRel(path.join(proj, 'openspec/changes/c1'))).toEqual(before); // 源目录原样保留
++  expect(fs.readFileSync(path.join(proj, target, 'marker.txt'), 'utf8')).toBe('pre-existing\n'); // 目标未被触碰
++  expect(fs.existsSync(path.join(proj, 'openspec/changes/c1', 'evidence', 'archive-record.json'))).toBe(false); // 无半态残留
++});
++
++it('移动失败（目标父目录只读）→ 回退不留半态，源目录完整', async () => {
++  const { proj, base } = readyChange();
++  const before = walkRel(path.join(proj, 'openspec/changes/c1'));
++  const archiveDir = path.join(proj, 'openspec/changes/archive');
++  fs.mkdirSync(archiveDir, { recursive: true });
++  fs.chmodSync(archiveDir, 0o555);
++  try {
++    const r = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', proj, '--base', base]);
++    expect(r.code).toBe(1);
++    expect(r.json.error).toBe('move-failed');
++    expect(r.json.message).toContain('rolled back');
++    // 源目录完整：无缺文件、无归档记录残留
++    expect(walkRel(path.join(proj, 'openspec/changes/c1'))).toEqual(before);
++    // 无 staged 中间名残留、无半态目标
++    const siblings = fs.readdirSync(path.join(proj, 'openspec/changes'));
++    expect(siblings.filter((n) => n.startsWith('.e2e-move-'))).toEqual([]);
++    expect(fs.existsSync(path.join(proj, `openspec/changes/archive/${datePrefix()}-c1`))).toBe(false);
++  } finally {
++    fs.chmodSync(archiveDir, 0o755); // 还原权限，供 afterAll 清理
++  }
++});
++
++// ---------- ③ sync 完整性校验（已同步后移动） ----------
++
++it('sync 未完成（delta 未合入主 spec）→ 报错中止 error:sync-incomplete 不移动', async () => {
++  // (a) 完全未合入：主 spec 缺失
++  const f1 = readyChange({ main: null });
++  const r1 = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', f1.proj, '--base', f1.base]);
++  expect(r1.code).toBe(1);
++  expect(r1.json.error).toBe('sync-incomplete');
++  expect(fs.existsSync(path.join(f1.proj, 'openspec/changes/c1'))).toBe(true);
++  expect(fs.existsSync(path.join(f1.proj, `openspec/changes/archive/${datePrefix()}-c1`))).toBe(false);
++
++  // (b) 部分完成：两需求只合入一条
++  const f2 = readyChange({ spec: SPEC_TWO_REQ, ledger: LEDGER_TWO, main: mainSpec('Echo behavior') });
++  const r2 = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', f2.proj, '--base', f2.base]);
++  expect(r2.code).toBe(1);
++  expect(r2.json.error).toBe('sync-incomplete');
++  expect(r2.json.message).toContain('Empty handling'); // 点名未合入需求
++  expect(fs.existsSync(path.join(f2.proj, 'openspec/changes/c1'))).toBe(true);
++
++  // (c) REMOVED 未清：delta 移除的需求仍在主 spec → 同样未完成
++  const f3 = readyChange({ spec: SPEC_ADD_REMOVE, ledger: LEDGER_ONE, main: mainSpec('Echo behavior', 'Old behavior') });
++  const r3 = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', f3.proj, '--base', f3.base]);
++  expect(r3.code).toBe(1);
++  expect(r3.json.error).toBe('sync-incomplete');
++  expect(r3.json.message).toContain('Old behavior');
++  const f3b = readyChange({ spec: SPEC_ADD_REMOVE, ledger: LEDGER_ONE, main: mainSpec('Echo behavior') }); // 已清
++  const r3b = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', f3b.proj, '--base', f3b.base]);
++  expect(r3b.code).toBe(0);
++  expect(fs.existsSync(path.join(f3b.proj, 'openspec/changes/archive', `${datePrefix()}-c1`))).toBe(true);
++
++  // (d) 显式 skip_specs → 跳过 sync 校验（零场景 NOT_APPLICABLE 判定亦可归档）
++  const f4 = readyChange({
++    meta: 'schema: tdd-driven\nskip_specs: true\n',
++    spec: SPEC_ZERO_SCENARIO,
++    ledger: null,
++    main: null,
++  });
++  const r4 = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', f4.proj, '--base', f4.base]);
++  expect(r4.code).toBe(0);
++  expect(r4.json.archive).toBe('done');
++  expect(r4.json.judgment.status).toBe('NOT_APPLICABLE');
++});
++
++// ---------- ① 判定红 → 不移动 ----------
++
++it('判定红 → 不移动', async () => {
++  // (a) 无绿证据（无 run bundle）→ 判定 FAIL
++  const p1 = makeProject({ config: { command: GREEN_CMD } });
++  const b1 = headSha(p1);
++  addChange(p1, 'c1');
++  write(p1, 'openspec/specs/cap/spec.md', mainSpec('Echo behavior'));
++  commitAll(p1, 'add c1');
++  const r1 = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', p1, '--base', b1]);
++  expect(r1.code).toBe(1);
++  expect(r1.json.error).toBe('judgment-red');
++  expect(r1.json.judgment.status).toBe('FAIL');
++  expect(fs.existsSync(path.join(p1, 'openspec/changes/c1'))).toBe(true);
++  expect(fs.existsSync(path.join(p1, `openspec/changes/archive/${datePrefix()}-c1`))).toBe(false);
++
++  // (b) 权威重跑红（旧 bundle 仍绿）→ 完整判定（含重跑）红 → 不移动
++  const p2 = makeProject({ config: { command: 'node -e "process.exit(require(\'fs\').existsSync(\'red.txt\')?1:0)"' } });
++  const b2 = headSha(p2);
++  addChange(p2, 'c1');
++  write(p2, 'openspec/specs/cap/spec.md', mainSpec('Echo behavior'));
++  commitAll(p2, 'add c1');
++  expect(finalize(p2, 'c1').code).toBe(0);
++  commitAll(p2, 'commit bundle');
++  write(p2, 'red.txt', 'red\n'); // 未跟踪 → 指纹不可见 → bundle 仍绑定；重跑读到即红
++  const r2 = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', p2, '--base', b2]);
++  expect(r2.code).toBe(1);
++  expect(r2.json.error).toBe('judgment-red');
++  expect(r2.json.projectRun.status).toBe('FAIL'); // 重跑红参与判定
++  expect(r2.json.judgment.status).toBe('PASS'); // 旧快照仍绿，但完整判定红 → 拒绝
++  expect(fs.existsSync(path.join(p2, 'openspec/changes/c1'))).toBe(true);
++});
++
++// ---------- ③ EXEMPT 归档标记（裁定：豁免标记 + 授权引用入归档记录） ----------
++
++it('EXEMPT 归档可继续，归档记录带豁免标记与授权引用', async () => {
++  const proj = makeProject();
++  addChange(proj, 'c1', { meta: SKIP_META });
++  write(proj, 'openspec/specs/cap/spec.md', mainSpec('Echo behavior')); // sync 已完成
++  const snapshot = computePlanningHash(path.join(proj, 'openspec', 'changes', 'c1'));
++  write(proj, 'tdd-e2e.config.json', JSON.stringify({
++    command: COUNTER_CMD,
++    allowlist: [JSON.stringify({ change: 'c1', snapshot, scope: ['openspec/changes/c1/**'], approver: 'alice' })],
++  }));
++  git(proj, 'add tdd-e2e.config.json');
++  git(proj, '-c user.email=t@t -c user.name=t commit -qm policy'); // 受信策略先入基线
++  const base = headSha(proj);
++  commitAll(proj, 'add c1');
++  const r = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', proj, '--base', base]);
++  expect(r.code).toBe(0);
++  expect(r.json.archive).toBe('done');
++  expect(r.json.judgment.status).toBe('EXEMPT');
++  const target = `openspec/changes/archive/${datePrefix()}-c1`;
++  expect(fs.existsSync(path.join(proj, target))).toBe(true);
++  const record = JSON.parse(fs.readFileSync(path.join(proj, target, 'evidence', 'archive-record.json'), 'utf8'));
++  expect(record.judgment.status).toBe('EXEMPT');
++  expect(record.exemption.exempt).toBe(true); // 豁免标记
++  expect(record.exemption.skipReason).toBe('upstream flake');
++  expect(record.exemption.authorization).toEqual({ // 授权引用（身份＋受审快照＋范围＋批准人）
++    change: 'c1',
++    snapshot,
++    scope: ['openspec/changes/c1/**'],
++    approver: 'alice',
++  });
++  expect(record.snapshot).toBeNull(); // 无绿 bundle（EXEMPT 不测）
++});
++
++// ---------- ② 快照复验（防判定后编辑：重算组合键比对） ----------
++
++it('快照复验：判定后策略面被改写 → 重算组合键失配拒绝，不移动', async () => {
++  const proj = makeProject(); // 无 config（稍后以未跟踪形态写入 → 指纹不可见）
++  addChange(proj, 'c1');
++  write(proj, 'openspec/specs/cap/spec.md', mainSpec('Echo behavior'));
++  commitAll(proj, 'add c1');
++  // 受信命令 = 后置编辑器：sentinel 存在时改写策略文件（未跟踪 → 指纹不可见，仅 policyVersion 变）
++  const postEditCmd = 'node -e \'const f=require("fs");if(f.existsSync("sentinel.txt")){const c=JSON.parse(f.readFileSync("tdd-e2e.config.json","utf8"));c.note="post-judgment edit";f.writeFileSync("tdd-e2e.config.json",JSON.stringify(c))}\'';
++  const base = headSha(proj);
++  write(proj, 'tdd-e2e.config.json', JSON.stringify({ command: postEditCmd })); // 保持未跟踪（勿 git add）
++  expect(finalize(proj, 'c1').code).toBe(0); // 无 sentinel → 不改写；bundle 绑定 policyVersion=C1
++  write(proj, 'sentinel.txt', 'go\n'); // 未跟踪 → 指纹不可见；重跑命令读到即改写策略文件
++  const r = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', proj, '--base', base]);
++  expect(r.code).toBe(1);
++  expect(r.json.error).toBe('snapshot-recheck-failed');
++  expect(r.json.judgment.status).toBe('PASS'); // 判定绿（按 C1 策略绑定），
++  expect(fs.existsSync(path.join(proj, 'openspec/changes/c1'))).toBe(true); // 但复验拒绝 → 不移动
++  expect(fs.existsSync(path.join(proj, `openspec/changes/archive/${datePrefix()}-c1`))).toBe(false);
++});
++
++// ---------- ③ 复验-移动间持 run lock（并发防护） ----------
++
++it('锁并发：run lock 持有时拒绝归档（run-locked），源目录原样', async () => {
++  const { proj, base } = readyChange();
++  write(proj, 'openspec/changes/c1/evidence/.run-lock', 'held\n'); // 他人持锁
++  const before = walkRel(path.join(proj, 'openspec/changes/c1'));
++  const r = runArchive(['--archive-gate', '--change', 'c1', '--execute', '--project', proj, '--base', base]);
++  expect(r.code).toBe(1);
++  expect(r.json.error).toBe('run-locked');
++  expect(walkRel(path.join(proj, 'openspec/changes/c1'))).toEqual(before); // 源目录原样（含他人锁）
++  expect(fs.existsSync(path.join(proj, 'openspec/changes/c1', 'evidence', '.run-lock'))).toBe(true);
++  expect(fs.existsSync(path.join(proj, `openspec/changes/archive/${datePrefix()}-c1`))).toBe(false);
++});

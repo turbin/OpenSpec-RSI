@@ -1,0 +1,40 @@
+# Review package: 50d38e621697585fde396084aa1aa6db923eeb61..HEAD
+
+## Commits
+f74d111 fix(ext): tests 工件 superpowers 组合条款三要素齐全、内联为唯一锚
+
+## Files changed
+ extensions/tdd-e2e/schema/schema.yaml | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+## Diff
+diff --git a/extensions/tdd-e2e/schema/schema.yaml b/extensions/tdd-e2e/schema/schema.yaml
+index b451a82..bab3c20 100644
+--- a/extensions/tdd-e2e/schema/schema.yaml
++++ b/extensions/tdd-e2e/schema/schema.yaml
+@@ -180,22 +180,23 @@ artifacts:
+         每行一个用例；「测试路径」指实现阶段将编写的测试文件路径
+         （可含用例名锚点）。
+       - 红绿台账三态语义：状态列只有三个值——
+         `计划`（用例已定义、测试尚未编写）、
+         `红`（测试已编写且当前失败，即尚未实现）、
+         `绿`（测试已编写且当前通过）。
+         只有真实跑过并失败过（红）的用例才允许改绿；无红不记绿。
+         状态变更必须由对应测试命令的实际输出背书，不得凭断言改写。
+ 
+       superpowers 组合条款：本工件可与 superpowers 的测试驱动技能组合使用。
+-      测试代码先于实现编写（红-绿-重构）；技能作为外部锚，
+-      内联为锚，冲突以内联为准——即以本 instruction 为准。
++      测试代码先于实现编写（红-绿-重构）；内联协议（本 instruction）为唯一
++      规范锚与底线；技能可作加严性补充，不可放松内联要求；
++      内联为锚，冲突以内联为准。
+     requires:
+       - specs
+ 
+   - id: design
+     generates: design.md
+     description: Technical design document with implementation details
+     template: design.md
+     instruction: |
+       Create the design document that explains HOW to implement the change.
+ 

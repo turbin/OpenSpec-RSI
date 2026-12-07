@@ -1,0 +1,1807 @@
+# Review package: 17c6f034450a77ce2660b4babcd3dcd65250ed7e..HEAD
+
+## Commits
+f4763f7 feat(ext): e2e-lint --gate authoritative judgment with decision table
+
+## Files changed
+ extensions/tdd-e2e/scripts/e2e-lint.mjs | 1089 +++++++++++++++++++++++++++++++
+ test/extensions/tdd-e2e-lint.test.ts    |  695 ++++++++++++++++++++
+ 2 files changed, 1784 insertions(+)
+
+## Diff
+diff --git a/extensions/tdd-e2e/scripts/e2e-lint.mjs b/extensions/tdd-e2e/scripts/e2e-lint.mjs
+new file mode 100644
+index 0000000..d1d7bfc
+--- /dev/null
++++ b/extensions/tdd-e2e/scripts/e2e-lint.mjs
+@@ -0,0 +1,1089 @@
++#!/usr/bin/env node
++/**
++ * e2e-lint — `--gate` 权威判定（设计 §6.3 判定表；本扩展安全核心，发布资格判定唯一权威入口）。
++ *
++ * 用法：node e2e-lint.mjs --gate [--change <name>] [--project <root>] [--base <ref>]
++ *                        [--schema <name>] [--json] [--timeout <ms>]
++ *
++ * 发布资格 = 受信执行成功 ∧ 快照绑定一致 ∧ 台账/发布契约通过（§6.3 判定语义）。
++ * 判定顺序（控制器裁定 5）：①有效 schema 解析（元数据无效 = FAIL 独立错误路径）
++ * → ②受检集合（diff 涉及 change 身份决策：新增/迁移按迁移后身份/删除须确认清理完整/空集合）
++ * → ③EXEMPT 授权（受信授权记录：身份＋受审快照 hash＋范围＋批准人；glob 只筛候选不作授权）
++ * → ④项目级重跑（docs-only 记 SKIP-EXEC 免重跑但非 PASS；code-only 必跑；
++ *   裁定 1：权威重跑只接受 trusted 源命令，只落 change-metadata → FAIL no-trusted-command）
++ * → ⑤逐 change 快照绑定（从最终候选重算组合键 v1 与 bundle 记录比对，不一致 = stale = FAIL）
++ * → ⑥台账对账（specs delta requirement 下任意 h4 子标题 = 场景；台账逐场景覆盖、
++ *   拒未知引用/重名；无 delta/零场景按 skip_specs 判 NOT_APPLICABLE 或 FAIL）
++ * → ⑦发布契约（produces 齐全、制品清单内容复验）→ 聚合取最差项。
++ *
++ * 三态输出分离（裁定 8）：stdout JSON = { aggregate, projectRun, changes: [{name,status,reason}] }；
++ * 退出码 0 ∈ {PASS, EXEMPT, NOT_APPLICABLE}，1 = FAIL（元数据无效、no-trusted-command、
++ * stale、对账失败、发布契约不满足等），2 = 用法错误。"未执行"永不记 PASS。
++ * authority 不参与判定（本 CLI 不设 authority 面）；staging 记录 commandSource 仅信息性。
++ */
++import { execFileSync, spawn } from 'node:child_process';
++import { createHash } from 'node:crypto';
++import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
++import path from 'node:path';
++import { computeInputKeyV1 } from './lib/fingerprint.mjs';
++import { discoverCommand, loadProjectConfig, parseChangeMetadata } from './lib/config.mjs';
++import { combineInputKey, computeContentHash, computePlanningHash, verifyBundle } from './lib/bundle.mjs';
++
++const EXIT_TIMEOUT = 124;
++const DEFAULT_TIMEOUT_MS = 600_000;
++const VALID_ENFORCE = new Set(['tdd-driven-only', 'all-changes']);
++
++class UsageError extends Error {}
++
++function fail(code, message) {
++  const err = new Error(message);
++  err.code = code;
++  return err;
++}
++
++// ---------- CLI ----------
++
++function parseArgs(argv) {
++  const opts = {
++    gate: false,
++    change: null,
++    project: process.cwd(),
++    base: null,
++    schema: null,
++    json: false,
++    timeoutMs: DEFAULT_TIMEOUT_MS,
++  };
++  for (let i = 0; i < argv.length; i++) {
++    const a = argv[i];
++    const need = (flag) => {
++      i += 1;
++      if (i >= argv.length) throw new UsageError(`${flag} requires a value`);
++      return argv[i];
++    };
++    switch (a) {
++      case '--gate': opts.gate = true; break;
++      case '--change': opts.change = need(a); break;
++      case '--project': opts.project = need(a); break;
++      case '--base': opts.base = need(a); break;
++      case '--schema': opts.schema = need(a); break;
++      case '--json': opts.json = true; break;
++      case '--timeout': {
++        const v = Number(need(a));
++        if (!Number.isInteger(v) || v <= 0) throw new UsageError('--timeout must be a positive integer (ms)');
++        opts.timeoutMs = v;
++        break;
++      }
++      default: throw new UsageError(`unknown argument: ${a}`);
++    }
++  }
++  if (!opts.gate) throw new UsageError('--gate is required (e2e-lint.mjs --gate)');
++  if (opts.change !== null && !validChangeName(opts.change)) {
++    throw new UsageError(`invalid --change name: ${opts.change}`);
++  }
++  return opts;
++}
++
++/** change 名（可含 archive/<date-name> 两段式迁移后身份）；禁止 `..` 与空段。 */
++function validChangeName(name) {
++  if (name.includes('..')) return false;
++  return /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(name);
++}
++
++// ---------- 输出 ----------
++
++function emit(opts, obj, code) {
++  const text = opts.json ? `${JSON.stringify(obj)}\n` : `${humanLine(obj)}\n`;
++  process.stdout.write(text);
++  return code;
++}
++
++function humanLine(obj) {
++  const changes = (obj.changes ?? []).map((c) => `${c.name}: ${c.status}`).join(', ') || '-';
++  return `e2e-lint: AGGREGATE=${obj.aggregate ?? obj.error ?? 'FAIL'} project=${obj.projectRun?.status ?? '-'} changes=[${changes}]`;
++}
++
++function hardFail(error, message, warnings = []) {
++  return {
++    error,
++    message,
++    aggregate: 'FAIL',
++    projectRun: { status: 'FAIL', error, reason: message },
++    changes: [],
++    warnings,
++  };
++}
++
++// ---------- 文档路径与生成路径（受检集合分类用） ----------
++
++/** 文档路径（docs-only 判定）：openspec/ 下的规划面不算文档（触碰 change 必须收门禁）。 */
++function isDocPath(p) {
++  if (p.startsWith('openspec/')) return false;
++  if (/\.(md|mdx|rst|adoc|txt)$/i.test(p)) return true;
++  const parts = p.split('/');
++  for (let i = 0; i < parts.length - 1; i++) {
++    if (parts[i] === 'docs' || parts[i] === 'docs-lab') return true;
++  }
++  return /^(LICENSE|NOTICE|CHANGELOG|AUTHORS|CONTRIBUTING|MAINTAINERS|SECURITY|CODE_OF_CONDUCT)(\..*)?$/i.test(parts[parts.length - 1]);
++}
++
++/** 路径 → change 身份（openspec/changes/<name>/ 或 openspec/changes/archive/<dir>/）；无关返回 null。 */
++function changeNameOf(relPosix) {
++  const parts = relPosix.split('/');
++  if (parts[0] !== 'openspec' || parts[1] !== 'changes') return null;
++  if (parts.length < 3) return null;
++  if (parts[2] === 'archive') {
++    if (parts.length < 4) return null;
++    return `archive/${parts[3]}`;
++  }
++  return parts[2];
++}
++
++function changeDirOf(projectRoot, name) {
++  return path.join(projectRoot, 'openspec', 'changes', ...name.split('/'));
++}
++
++/** change 内精确生成路径（evidence/、deliverables/、.staging/、evidence.md 投影）——不作触碰判定。 */
++function isGeneratedChangePath(relPosix, name) {
++  const prefix = `openspec/changes/${name}/`;
++  if (!relPosix.startsWith(prefix)) return false;
++  const rest = relPosix.slice(prefix.length);
++  return rest === 'evidence.md' || /^(evidence|deliverables|\.staging)(\/|$)/.test(rest);
++}
++
++// ---------- diff 基线（裁定 2） ----------
++
++function gitOut(projectRoot, args) {
++  return execFileSync('git', args, {
++    cwd: projectRoot,
++    encoding: 'utf8',
++    maxBuffer: 64 * 1024 * 1024,
++    stdio: ['ignore', 'pipe', 'pipe'],
++  });
++}
++
++/** `git diff --name-status -z <base>` 的 token 流：status\0path\0（R/C 为 status\0old\0new\0）。 */
++function parseNameStatusZ(out) {
++  const tokens = out.split('\0');
++  const entries = [];
++  let i = 0;
++  while (i < tokens.length) {
++    const status = tokens[i];
++    if (!status) { i += 1; continue; }
++    const letter = status[0];
++    if (letter === 'R' || letter === 'C') {
++      const from = tokens[i + 1];
++      const to = tokens[i + 2];
++      if (from !== undefined && to !== undefined) {
++        if (letter === 'R') entries.push({ status: 'D', path: from });
++        entries.push({ status: 'A', path: to });
++      }
++      i += 3;
++    } else {
++      const p = tokens[i + 1];
++      if (p !== undefined) entries.push({ status: letter, path: p });
++      i += 2;
++    }
++  }
++  return entries;
++}
++
++/**
++ * diff 基线：显式 --base（CI 传目标分支/合成结果）> git merge-base HEAD origin/main
++ * > HEAD~1（记 warning）> 全部文件视为变更（fail-closed）。
++ * diff 面 = base 对工作树（含未提交改动）∪ 未跟踪文件（git ls-files --others）。
++ */
++function resolveDiff(projectRoot, baseOpt) {
++  const warnings = [];
++  let base = null;
++  if (baseOpt !== null) {
++    try {
++      base = gitOut(projectRoot, ['rev-parse', '--verify', '--quiet', `${baseOpt}^{commit}`]).trim();
++    } catch {
++      throw new UsageError(`--base ref not resolvable: ${baseOpt}`);
++    }
++  } else {
++    try {
++      base = gitOut(projectRoot, ['merge-base', 'HEAD', 'origin/main']).trim();
++    } catch {
++      try {
++        base = gitOut(projectRoot, ['rev-parse', '--verify', '--quiet', 'HEAD~1^{commit}']).trim();
++        warnings.push('no origin/main: diff base fell back to HEAD~1');
++      } catch {
++        base = null;
++        warnings.push('no diff base (no origin/main, no HEAD~1): treating all tracked files as changed');
++      }
++    }
++  }
++
++  const entries = [];
++  if (base !== null) {
++    entries.push(...parseNameStatusZ(gitOut(projectRoot, ['diff', '--name-status', '-z', base])));
++  } else {
++    for (const p of gitOut(projectRoot, ['ls-files', '-z']).split('\0')) {
++      if (p) entries.push({ status: 'A', path: p });
++    }
++  }
++  // 未跟踪未忽略文件并入（本地 fail-closed：新 change 目录未提交也算触碰）
++  const seen = new Set(entries.map((e) => e.path));
++  for (const p of gitOut(projectRoot, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0')) {
++    if (p && !seen.has(p)) entries.push({ status: 'A', path: p });
++  }
++  return { base, warnings, entries };
++}
++
++/** 受检集合（裁定 5）：diff 涉及 change 的身份决策。生成路径只用于"清理残片"判定，不作触碰。 */
++function buildInspectionSet(projectRoot, diff, forcedChange) {
++  const names = new Set();
++  const forced = forcedChange !== null;
++  if (forced) names.add(forcedChange);
++
++  for (const e of diff.entries) {
++    const name = changeNameOf(e.path);
++    if (name !== null) names.add(name);
++  }
++
++  const set = [];
++  for (const name of [...names].sort()) {
++    const dir = changeDirOf(projectRoot, name);
++    const current = [];
++    walkFiles(dir, `openspec/changes/${name}`, current);
++    const nonGenerated = current.filter((p) => !isGeneratedChangePath(p, name));
++    const deleted = diff.entries.some((e) => e.status === 'D' && changeNameOf(e.path) === name);
++    const touched = diff.entries
++      .filter((e) => changeNameOf(e.path) === name && !isGeneratedChangePath(e.path, name))
++      .map((e) => e.path);
++
++    let kind;
++    if (nonGenerated.length > 0) kind = 'current'; // 新增/触碰/迁移后身份（按当前名受判）
++    else if (current.length > 0) kind = 'deleted-incomplete'; // 只剩生成记录残片 → 清理不完整
++    else if (deleted || forced) kind = 'deleted-clean';
++    else kind = 'current';
++
++    set.push({ name, kind, touched, forced: forced && touched.length === 0 });
++  }
++  return set;
++}
++
++function walkFiles(dir, relBase, out) {
++  let entries;
++  try {
++    entries = readdirSync(dir, { withFileTypes: true });
++  } catch {
++    return;
++  }
++  for (const d of entries) {
++    const rel = relBase ? `${relBase}/${d.name}` : d.name;
++    const abs = path.join(dir, d.name);
++    if (d.isDirectory()) walkFiles(abs, rel, out);
++    else if (d.isFile()) out.push(rel);
++  }
++}
++
++// ---------- 元数据 / 有效 schema（①） ----------
++
++/** 顶层标量键抽取（与 config.mjs parseChangeMetadata 同语义的最小子集，用于基线对比）。 */
++function extractMetaScalars(text) {
++  const values = {};
++  for (const line of text.split(/\r?\n/)) {
++    if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
++    if (/^\s/.test(line)) continue;
++    const m = line.match(/^([A-Za-z0-9_][A-Za-z0-9_.-]*):\s*(.*)$/);
++    if (!m) continue;
++    const rest = m[2].trim();
++    const quoted = /^(['"])([\s\S]*?)\1(?:\s+#.*)?$/.exec(rest);
++    values[m[1]] = quoted ? quoted[2] : rest.replace(/\s+#.*$/, '').trimEnd();
++  }
++  return values;
++}
++
++function gitShow(projectRoot, base, relPath) {
++  if (base === null) return null;
++  try {
++    return gitOut(projectRoot, ['show', `${base}:${relPath}`]);
++  } catch {
++    return null; // 基线中不存在（新建 change 自带元数据 = 合法）
++  }
++}
++
++/** 项目默认 schema：openspec/config.yaml 顶层 `schema:` 标量（缺失 → spec-driven）。 */
++function projectDefaultSchema(projectRoot) {
++  try {
++    const raw = readFileSync(path.join(projectRoot, 'openspec', 'config.yaml'), 'utf8');
++    for (const line of raw.split(/\r?\n/)) {
++      if (/^\s/.test(line) || line.trimStart().startsWith('#')) continue;
++      const m = line.match(/^schema:\s*(.*)$/);
++      if (m) {
++        const rest = m[1].trim();
++        const quoted = /^(['"])([\s\S]*?)\1(?:\s+#.*)?$/.exec(rest);
++        const v = quoted ? quoted[2] : rest.replace(/\s+#.*$/, '').trimEnd();
++        if (v) return v;
++      }
++    }
++  } catch {
++    /* 无项目配置 → 默认 */
++  }
++  return 'spec-driven';
++}
++
++// ---------- 受信授权记录（③ EXEMPT，裁定 4） ----------
++
++/** allowlist 条目 = JSON 对象字符串：{change, snapshot, scope[], approver}。裸 glob/名称只筛候选，不作授权。 */
++function parseAuthRecord(entry) {
++  if (typeof entry !== 'string' || !entry.trim().startsWith('{')) return null;
++  let obj;
++  try {
++    obj = JSON.parse(entry);
++  } catch {
++    return null;
++  }
++  if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) return null;
++  const { change, snapshot, scope, approver } = obj;
++  if (typeof change !== 'string' || change === '') return null;
++  if (typeof snapshot !== 'string' || !/^[0-9a-f]{64}$/.test(snapshot)) return null;
++  if (!Array.isArray(scope) || scope.length === 0 || scope.some((s) => typeof s !== 'string' || s === '')) return null;
++  if (typeof approver !== 'string' || approver.trim() === '') return null;
++  return { change, snapshot, scope, approver: approver.trim() };
++}
++
++function globToRegex(glob) {
++  let re = '';
++  let i = 0;
++  while (i < glob.length) {
++    const c = glob[i];
++    if (c === '*' && glob[i + 1] === '*') {
++      if (glob[i + 2] === '/') { re += '(?:.*/)?'; i += 3; }
++      else { re += '.*'; i += 2; }
++    } else if (c === '*') {
++      re += '[^/]*'; i += 1;
++    } else if (c === '?') {
++      re += '[^/]'; i += 1;
++    } else {
++      re += /[\\^$.|+(){}[\]]/.test(c) ? `\\${c}` : c;
++      i += 1;
++    }
++  }
++  return new RegExp(`^${re}$`);
++}
++
++/** 范围只筛候选：change 的触碰路径须全部落在 scope glob 内（空触碰 → 视为覆盖）。 */
++function scopeCovers(scope, touchedPaths) {
++  if (touchedPaths.length === 0) return true;
++  const regs = scope.map(globToRegex);
++  return touchedPaths.every((p) => regs.some((re) => re.test(p)));
++}
++
++/**
++ * 授权校验：身份＋受审快照 hash（= change 规划面 computePlanningHash）＋范围＋批准人四项齐全才授权。
++ * 快照与当前不符 = 授权失效（含改豁免原因 = 新授权才有效）；无身份命中 → {ok:false}（glob 不授权）。
++ */
++function checkAuthorization(allowlist, name, changeDir, touchedPaths) {
++  if (!Array.isArray(allowlist)) return { ok: false, stale: false };
++  const named = allowlist.map(parseAuthRecord).filter((r) => r !== null && r.change === name);
++  if (named.length === 0) return { ok: false, stale: false };
++  let snapshot = null;
++  try {
++    snapshot = computePlanningHash(changeDir);
++  } catch {
++    return { ok: false, stale: true };
++  }
++  for (const r of named) {
++    if (r.snapshot !== snapshot) continue;
++    if (!scopeCovers(r.scope, touchedPaths)) continue;
++    return { ok: true, approver: r.approver, snapshot: r.snapshot };
++  }
++  return { ok: false, stale: true };
++}
++
++// ---------- 受信执行（④ 项目级重跑，裁定 1） ----------
++
++/** shell 命令执行：detached 进程组，超时 kill 整组 → 124 红；输出转 stderr 保持 stdout 干净。 */
++function runCommand(command, cwd, timeoutMs) {
++  return new Promise((resolve) => {
++    let child;
++    try {
++      child = spawn(command, { cwd, shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
++    } catch {
++      resolve({ exitCode: 127, timedOut: false });
++      return;
++    }
++    let timedOut = false;
++    let settled = false;
++    let safety = null;
++    const timer = setTimeout(() => {
++      timedOut = true;
++      try {
++        process.kill(-child.pid, 'SIGKILL');
++      } catch {
++        try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
++      }
++    }, timeoutMs);
++    const forward = (chunk) => { process.stderr.write(chunk); };
++    child.stdout?.on('data', forward);
++    child.stderr?.on('data', forward);
++    child.on('error', () => {
++      if (settled) return;
++      settled = true;
++      clearTimeout(timer);
++      clearTimeout(safety);
++      resolve({ exitCode: 127, timedOut: false });
++    });
++    child.on('exit', () => {
++      safety = setTimeout(() => {
++        child.stdout?.destroy();
++        child.stderr?.destroy();
++      }, 2000);
++    });
++    child.on('close', (code) => {
++      if (settled) return;
++      settled = true;
++      clearTimeout(timer);
++      clearTimeout(safety);
++      if (timedOut) resolve({ exitCode: EXIT_TIMEOUT, timedOut: true });
++      else resolve({ exitCode: code === null ? 1 : code, timedOut: false });
++    });
++  });
++}
++
++// ---------- 发布契约辅助（⑦） ----------
++
++function isGlob(p) {
++  return /[*?]/.test(p);
++}
++
++function globMatches(projectRoot, pattern) {
++  const re = globToRegex(pattern);
++  const out = [];
++  const walk = (dir, rel) => {
++    let entries;
++    try {
++      entries = readdirSync(dir, { withFileTypes: true });
++    } catch {
++      return;
++    }
++    for (const e of entries) {
++      if (e.name === '.git' || e.name === 'node_modules') continue;
++      const childRel = rel ? `${rel}/${e.name}` : e.name;
++      if (e.isDirectory()) walk(path.join(dir, e.name), childRel);
++      else if (e.isFile() && re.test(childRel)) out.push(childRel);
++    }
++  };
++  walk(projectRoot, '');
++  return out.sort();
++}
++
++function missingProduces(projectRoot, produces) {
++  if (!produces?.length) return [];
++  const missing = [];
++  for (const p of produces) {
++    if (isGlob(p)) {
++      if (globMatches(projectRoot, p).length === 0) missing.push(p);
++    } else {
++      let st = null;
++      try { st = statSync(path.join(projectRoot, p)); } catch { /* 缺失 */ }
++      if (!st || !st.isFile()) missing.push(p);
++    }
++  }
++  return missing;
++}
++
++// ---------- ⑤ 快照绑定（从最终候选重算组合键 v1） ----------
++
++function findBoundBundle(changeDir, inputKeyHash) {
++  const runsDir = path.join(changeDir, 'evidence', 'runs');
++  let names = [];
++  try {
++    names = readdirSync(runsDir, { withFileTypes: true })
++      .filter((e) => e.isDirectory())
++      .map((e) => e.name)
++      .sort()
++      .reverse(); // run-id 时间戳倒序，最新优先
++  } catch {
++    return { ok: false, reason: 'no-evidence: no finalized run bundle' };
++  }
++  for (const name of names) {
++    const dir = path.join(runsDir, name);
++    const v = verifyBundle(dir, inputKeyHash);
++    if (!v.reusable) continue;
++    try {
++      const record = JSON.parse(readFileSync(path.join(dir, 'e2e-result.json'), 'utf8'));
++      return { ok: true, record, bundleDir: dir };
++    } catch {
++      /* 结构校验过但读失败 → 继续找（fail-closed 不放行） */
++    }
++  }
++  // 无可用 bundle：按最新 bundle 的失配形态给出诊断（stale-inputs 是裁定 3 的权威口径）
++  const newest = names.length > 0 ? path.join(runsDir, names[0]) : null;
++  if (newest === null) return { ok: false, reason: 'no-evidence: no finalized run bundle' };
++  const v = verifyBundle(newest, inputKeyHash);
++  if (!v.complete) return { ok: false, reason: 'evidence-incomplete: bundle missing key files' };
++  if (!v.success) return { ok: false, reason: `evidence-red: latest bundle exitCode=${v.exitCode ?? '?'}` };
++  if (!v.manifestOk) return { ok: false, reason: 'manifest-invalid: artifact manifest malformed' };
++  return { ok: false, reason: 'stale-inputs: bundle input key does not match the final candidate' };
++}
++
++// ---------- ⑥ 台账对账（场景 = requirement 下 h4 子标题，与 requirement-blocks.ts 语义一致） ----------
++
++function buildFenceMask(lines) {
++  const mask = new Array(lines.length).fill(false);
++  let open = null;
++  for (let i = 0; i < lines.length; i++) {
++    const t = lines[i].trimStart();
++    if (open !== null) {
++      mask[i] = true;
++      if (t.startsWith(open)) open = null;
++    } else if (t.startsWith('```') || t.startsWith('~~~')) {
++      mask[i] = true;
++      open = t.slice(0, 3);
++    }
++  }
++  return mask;
++}
++
++/** h 标题文本规范化：去 ATX 闭合 # 串（前面有空格才算闭合）、去 Scenario: 前缀、trim。 */
++function headerText(text) {
++  return text
++    .replace(/[ \t]+#+[ \t]*$/, '')
++    .replace(/^Scenario:\s*/i, '')
++    .trim();
++}
++
++/** specs delta 场景全集：每个 `### Requirement:` 块下任意非围栏 `#### ` 子标题（不限字面 Scenario:）。 */
++function collectScenarios(changeDir) {
++  const scenarios = [];
++  const specsRoot = path.join(changeDir, 'specs');
++  const files = [];
++  walkFiles(specsRoot, '', files); // rel 相对 specs/
++  for (const rel of files.sort()) {
++    if (!rel.endsWith('.md')) continue;
++    const capability = path.posix.dirname(rel) === '.' ? '' : path.posix.dirname(rel);
++    const text = readFileSync(path.join(specsRoot, rel), 'utf8');
++    const lines = text.replace(/\r\n?/g, '\n').split('\n');
++    const mask = buildFenceMask(lines);
++    let req = null;
++    for (let i = 0; i < lines.length; i++) {
++      if (mask[i]) continue;
++      const line = lines[i];
++      if (/^#{1,3}\s/.test(line)) {
++        if (/^###\s+Requirement:\s*/i.test(line)) {
++          req = headerText(line.replace(/^###\s+Requirement:\s*/i, ''));
++        } else {
++          req = null; // 其他 h1-h3 标题结束当前 requirement 块
++        }
++        continue;
++      }
++      if (req !== null && /^####\s+/.test(line)) {
++        scenarios.push({ capability, requirement: req, name: headerText(line.replace(/^####\s*/, '')) });
++      }
++    }
++  }
++  return scenarios;
++}
++
++const LEDGER_COLUMNS = ['能力', '需求', '场景', '用例', '测试路径', '状态'];
++
++function splitRow(line) {
++  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
++  return trimmed.split('|').map((c) => c.trim());
++}
++
++function stripCell(cell) {
++  return cell.trim().replace(/^`(.*)`$/, '$1').trim();
++}
++
++/** 台账行（tests/ 下的 .md 表格）：能力/需求/场景/用例/测试路径/状态 六列。 */
++function collectLedgerRows(changeDir) {
++  const rows = [];
++  const testsRoot = path.join(changeDir, 'tests');
++  const files = [];
++  walkFiles(testsRoot, '', files);
++  for (const rel of files.sort()) {
++    if (!rel.endsWith('.md')) continue;
++    const lines = readFileSync(path.join(testsRoot, rel), 'utf8').replace(/\r\n?/g, '\n').split('\n');
++    for (let i = 0; i < lines.length; i++) {
++      if (!lines[i].includes('|')) continue;
++      const cells = splitRow(lines[i]).map(stripCell);
++      if (cells.length !== LEDGER_COLUMNS.length) continue;
++      if (LEDGER_COLUMNS.some((c, idx) => cells[idx] !== c)) continue;
++      i += 1; // 跳过分隔行
++      if (i < lines.length && /^\|[\s:|-]+\|$/.test(lines[i].trim())) i += 1;
++      while (i < lines.length && lines[i].includes('|')) {
++        const raw = splitRow(lines[i]).map(stripCell);
++        if (raw.length !== LEDGER_COLUMNS.length || raw.every((c) => c === '')) break;
++        const [cap, reqCell, scenarioCell, , , status] = raw;
++        let reqRef = null;
++        let scenarioName = scenarioCell;
++        const slash = scenarioCell.lastIndexOf('/');
++        if (slash >= 0) {
++          reqRef = scenarioCell.slice(0, slash).replace(/^#/, '').trim();
++          scenarioName = scenarioCell.slice(slash + 1).trim();
++        }
++        rows.push({
++          cap,
++          req: headerText(reqCell.replace(/^###\s*Requirement:\s*/i, '')),
++          reqRef: reqRef === null ? null : headerText(reqRef),
++          scenarioName: headerText(scenarioName),
++          scenarioCell,
++          status,
++          file: rel,
++        });
++        i += 1;
++      }
++      i -= 1;
++    }
++  }
++  return rows;
++}
++
++/**
++ * 覆盖对账：逐场景映射完整（一场景一条目、条目内允许多用例）、拒未知引用、拒同名场景。
++ * 返回 {verdict: 'ok'|'na'|'fail', failures, diagnostics}。
++ */
++function reconcileLedger(changeDir, skipSpecs) {
++  const failures = [];
++  const diagnostics = [];
++  const scenarios = collectScenarios(changeDir);
++  const rows = collectLedgerRows(changeDir);
++
++  if (skipSpecs) {
++    if (scenarios.length > 0) {
++      return {
++        verdict: 'fail',
++        failures: ['skip-specs-conflict: skip_specs is set but the specs delta carries scenarios'],
++        diagnostics,
++      };
++    }
++    return { verdict: 'na', failures, diagnostics }; // 零场景 + skip_specs → NOT_APPLICABLE
++  }
++  if (scenarios.length === 0) {
++    return {
++      verdict: 'fail',
++      failures: ['no-scenarios: specs delta carries no requirement scenarios (set skip_specs if intentional)'],
++      diagnostics,
++    };
++  }
++
++  // 同名场景（同一 capability+requirement 下）= FAIL + 诊断（v1 不引入稳定 ID，fail-closed）
++  const seen = new Map();
++  for (const s of scenarios) {
++    const key = `${s.capability}\u0000${s.requirement}\u0000${s.name}`;
++    if (seen.has(key)) {
++      failures.push(`duplicate-scenario: "${s.requirement} / ${s.name}" appears more than once (capability ${s.capability || 'root'})`);
++      diagnostics.push(`duplicate scenario name "${s.name}" under requirement "${s.requirement}"`);
++    } else {
++      seen.set(key, s);
++    }
++  }
++
++  const matches = (s, row) =>
++    s.name === row.scenarioName
++    && (row.reqRef === null || row.reqRef === s.requirement)
++    && (row.req === '' || row.req === s.requirement)
++    && (row.cap === '' || row.cap === s.capability);
++
++  for (const row of rows) {
++    if (!scenarios.some((s) => matches(s, row))) {
++      failures.push(`ledger-unknown-scenario: "${row.scenarioCell}" (tests/${row.file}) matches no scenario in the specs delta`);
++      diagnostics.push(`unknown scenario reference "${row.scenarioCell}" in tests/${row.file}`);
++    }
++  }
++  for (const s of scenarios) {
++    if (!rows.some((row) => matches(s, row))) {
++      failures.push(`ledger-unmapped-scenario: "${s.requirement} / ${s.name}" has no ledger entry`);
++      diagnostics.push(`unmapped scenario "${s.requirement} / ${s.name}"`);
++    }
++  }
++  return { verdict: failures.length > 0 ? 'fail' : 'ok', failures, diagnostics };
++}
++
++// ---------- 逐 change 判定 ----------
++
++const PROTECTED_META_KEYS = ['schema', 'x-tdd-e2e.skip', 'x-tdd-e2e.skip_reason'];
++
++/**
++ * ①②③ 前段判定：身份决策 → 元数据有效性 / 编辑授权 → 有效 schema / 执法范围 → EXEMPT。
++ * 返回 {name, status?, reason?, diagnostics, meta, pending}；pending 者进入 ⑤⑥⑦ 电池。
++ */
++function preJudge(c, projectRoot, opts, cfg, diff) {
++  const dir = changeDirOf(projectRoot, c.name);
++  const out = { name: c.name, status: null, reason: '', diagnostics: [], meta: null, pending: false, effective: null };
++
++  if (c.kind === 'deleted-clean') {
++    out.status = 'NOT_APPLICABLE';
++    out.reason = 'deleted-clean: change removed with no leftovers';
++    return out;
++  }
++  if (c.kind === 'deleted-incomplete') {
++    out.status = 'FAIL';
++    out.reason = 'incomplete-deletion: generated leftovers remain after the change was deleted';
++    return out;
++  }
++
++  let meta;
++  try {
++    meta = parseChangeMetadata(dir);
++  } catch (e) {
++    out.status = 'FAIL';
++    out.reason = `invalid-metadata: ${e.message}`;
++    return out;
++  }
++  out.meta = meta;
++
++  // 元数据编辑规则：新建 change 自带 schema/元数据合法；修改既有 change 的
++  // schema/豁免字段 = 须授权记录，未授权 = FAIL（在执法范围判定之前，防脱管）。
++  const baseMetaText = gitShow(projectRoot, diff.base, `openspec/changes/${c.name}/.openspec.yaml`);
++  if (baseMetaText !== null) {
++    const baseVals = extractMetaScalars(baseMetaText);
++    const edited = PROTECTED_META_KEYS.some((k) => String(baseVals[k] ?? '') !== String(meta.values[k] ?? ''));
++    if (edited) {
++      const auth = checkAuthorization(cfg.allowlist, c.name, dir, c.touched);
++      if (!auth.ok) {
++        out.status = 'FAIL';
++        out.reason = 'unauthorized-metadata-edit: schema/exemption fields changed without a trusted authorization record';
++        return out;
++      }
++    }
++  }
++
++  const schemaVal = meta.values['schema'];
++  if (schemaVal !== undefined && (typeof schemaVal !== 'string' || schemaVal.trim() === '')) {
++    out.status = 'FAIL';
++    out.reason = 'invalid-metadata: schema must be a non-empty string';
++    return out;
++  }
++  if (schemaVal === undefined && cfg.enforce === 'tdd-driven-only') {
++    out.status = 'FAIL';
++    out.reason = 'schema-bypass: metadata schema missing under enforce=tdd-driven-only';
++    return out;
++  }
++
++  // 显式覆盖（--schema，受信输入）> change 元数据 > 项目默认 > spec-driven
++  const effective = opts.schema
++    ?? (typeof schemaVal === 'string' && schemaVal.trim() !== '' ? schemaVal.trim() : projectDefaultSchema(projectRoot));
++  out.effective = effective;
++
++  if (!(effective === 'tdd-driven' || cfg.enforce === 'all-changes')) {
++    out.status = 'NOT_APPLICABLE';
++    out.reason = `out-of-scope: effective schema "${effective}", enforce "${cfg.enforce ?? 'none'}"`;
++    return out;
++  }
++
++  // ③ EXEMPT：skip + reason 声明 → 须受信授权记录；glob 只筛候选不作授权
++  const skipRaw = meta.values['x-tdd-e2e.skip'];
++  const skipReason = meta.values['x-tdd-e2e.skip_reason'];
++  const skipDeclared = (skipRaw === true || skipRaw === 'true')
++    && typeof skipReason === 'string' && skipReason.trim() !== '';
++  if (skipDeclared) {
++    const auth = checkAuthorization(cfg.allowlist, c.name, dir, c.touched);
++    if (auth.ok) {
++      out.status = 'EXEMPT';
++      out.reason = `exempt: authorized by ${auth.approver} (reviewed snapshot ${auth.snapshot.slice(0, 12)}…, skip "${skipReason.trim()}")`;
++      return out;
++    }
++    out.status = 'FAIL';
++    out.reason = auth.stale
++      ? 'authorization-stale: reviewed snapshot hash mismatch or scope not covered (authorization invalidated)'
++      : 'unauthorized-skip: skip declared without a trusted authorization record (globs do not authorize)';
++    return out;
++  }
++
++  out.pending = true;
++  return out;
++}
++
++/**
++ * ⑤⑥⑦ 电池：快照绑定（组合键 v1 重算比对）→ 台账对账 → 发布契约（produces＋清单内容复验）。
++ * 未执行永不记 PASS；全过且对账适用 → PASS，零场景 skip_specs → NOT_APPLICABLE，否则 FAIL。
++ */
++function finishJudge(p, projectRoot, cfg, fpHash, policyVersion) {
++  const dir = changeDirOf(projectRoot, p.name);
++  const failures = [];
++  const diagnostics = [];
++
++  // ⑤ 快照绑定（裁定 3：内容复验在本层，verifyBundle 只做结构校验）
++  let bound = { ok: false, reason: 'fingerprint-failed: planning hash unavailable' };
++  try {
++    const planningHash = computePlanningHash(dir);
++    const contentHash = computeContentHash(fpHash, planningHash);
++    const inputKeyHash = combineInputKey(contentHash, policyVersion);
++    bound = findBoundBundle(dir, inputKeyHash);
++  } catch (e) {
++    bound = { ok: false, reason: `fingerprint-failed: ${e.message}` };
++  }
++  if (!bound.ok) failures.push(bound.reason);
++
++  // ⑥ 台账对账（skip_specs 只免场景对账，不免项目级 e2e；
++  // enforce: all-changes = 全员收测试门禁，但不强求无 tests 工件的 schema 补台账）
++  const skipSpecs = p.meta.values['skip_specs'] === true || p.meta.values['skip_specs'] === 'true';
++  const ledgerOwed = p.effective === 'tdd-driven';
++  const ledger = ledgerOwed
++    ? reconcileLedger(dir, skipSpecs)
++    : { verdict: 'na', failures: [], diagnostics: [] };
++  failures.push(...ledger.failures);
++  diagnostics.push(...ledger.diagnostics);
++  // 台账全绿 ⇔ evidence 绿（绿 bundle 下仍有计划/红 → FAIL）
++  if (bound.ok && ledgerOwed) {
++    for (const row of collectLedgerRows(dir)) {
++      if (row.status !== '绿') {
++        failures.push(`ledger-not-green: row "${row.scenarioCell}" has status "${row.status}" (green run requires a green ledger)`);
++      }
++    }
++  }
++
++  // ⑦ 发布契约：produces 齐全 + 制品清单内容复验
++  if (bound.ok) {
++    const missing = missingProduces(projectRoot, cfg.produces);
++    if (missing.length > 0) failures.push(`missing-produces: ${missing.join(', ')}`);
++    const artifacts = Array.isArray(bound.record.artifacts) ? bound.record.artifacts : [];
++    for (const a of artifacts) {
++      let buf;
++      try {
++        buf = readFileSync(path.join(projectRoot, a.file));
++      } catch {
++        failures.push(`manifest-mismatch: ${a.file} missing`);
++        diagnostics.push(`artifact ${a.file} listed in the manifest is gone`);
++        continue;
++      }
++      const sha = createHash('sha256').update(buf).digest('hex');
++      if (sha !== a.sha256 || buf.length !== a.size) {
++        failures.push(`manifest-mismatch: ${a.file} content differs from the manifest`);
++        diagnostics.push(`artifact ${a.file} sha256/size no longer matches the run manifest`);
++      }
++    }
++  }
++
++  p.diagnostics.push(...diagnostics);
++  if (failures.length > 0) {
++    p.status = 'FAIL';
++    p.reason = failures.join('; ');
++    return;
++  }
++  if (ledgerOwed && ledger.verdict === 'na') {
++    p.status = 'NOT_APPLICABLE';
++    p.reason = 'no-scenarios with skip_specs: reconciliation not applicable (evidence bound, contract satisfied)';
++    return;
++  }
++  p.status = 'PASS';
++  p.reason = ledgerOwed
++    ? 'green: trusted execution + snapshot bound + ledger reconciled + release contract satisfied'
++    : 'green: trusted execution + snapshot bound + release contract satisfied (no tests artifact: ledger not demanded)';
++}
++
++// ---------- ④ 项目级重跑决策与执行 ----------
++
++/** docs-only（diff ⊂ 文档路径）→ 免重跑（SKIP-EXEC，非 PASS）；全部在范围 change EXEMPT 且非文档触碰均在豁免 change 内 → 免重跑。 */
++function decideRerun(diff, judged) {
++  const classified = diff.entries.filter((e) => !isGeneratedChangePath(e.path, changeNameOf(e.path) ?? ''));
++  const docsOnly = classified.every((e) => isDocPath(e.path));
++  if (docsOnly) return { demand: false, why: 'docs-only diff — rerun waived (SKIP-EXEC, never PASS)' };
++  const nonDoc = classified.filter((e) => !isDocPath(e.path));
++  const exemptNames = new Set(judged.filter((p) => p.status === 'EXEMPT').map((p) => p.name));
++  const allExempt = judged.length > 0 && judged.every((p) => p.status === 'EXEMPT');
++  const nonDocInsideExempt = nonDoc.every((e) => {
++    const n = changeNameOf(e.path);
++    return n !== null && exemptNames.has(n);
++  });
++  if (allExempt && nonDocInsideExempt) {
++    return { demand: false, why: 'all in-scope changes EXEMPT (authorized) — rerun waived' };
++  }
++  return { demand: true, why: '' };
++}
++
++/**
++ * 权威重跑（裁定 1）：只接受 trusted 源命令（config → package-json）；发现链只落到
++ * change-metadata → FAIL no-trusted-command（staging 记录 commandSource 仅信息性，不作信任）。
++ * 前后指纹不一致 → stale-inputs 作废；超时 = 红。
++ */
++async function executeProjectRun(opts, projectRoot, cfg, demand, judged, fpArgs) {
++  const base = { status: null, reason: '', fpHash: null };
++  const merged = {};
++  for (const p of judged) {
++    if (p.meta && p.meta.values) Object.assign(merged, p.meta.values);
++  }
++  const disc = discoverCommand({ projectRoot, changeMetadata: merged });
++  const policyVersion = (() => {
++    const file = disc.source === 'config' ? 'tdd-e2e.config.json'
++      : disc.source === 'package-json' ? 'package.json' : null;
++    if (!file) return null;
++    try {
++      return createHash('sha256').update(readFileSync(path.join(projectRoot, file))).digest('hex');
++    } catch {
++      return null;
++    }
++  })();
++
++  if (!demand) {
++    let fp;
++    try {
++      fp = await computeInputKeyV1(fpArgs);
++    } catch (e) {
++      return { ...base, status: 'FAIL', error: 'fingerprint-failed', reason: `fingerprint-failed: ${e.message}`, policyVersion };
++    }
++    return {
++      ...base,
++      status: 'SKIP-EXEC',
++      reason: opts.rerunWaivedWhy ?? 'rerun waived',
++      fpHash: fp.hash,
++      policyVersion,
++    };
++  }
++
++  if (disc.source === 'change-metadata') {
++    return {
++      ...base,
++      status: 'FAIL',
++      error: 'no-trusted-command',
++      reason: 'no-trusted-command: only change-level x-tdd-e2e.command found; CI never executes change-metadata commands',
++      policyVersion,
++    };
++  }
++  if (!disc.command) {
++    return {
++      ...base,
++      status: 'FAIL',
++      error: 'no-command',
++      reason: 'no-command: command discovery chain empty and no exemption declared',
++      policyVersion,
++    };
++  }
++
++  let before;
++  try {
++    before = await computeInputKeyV1(fpArgs);
++  } catch (e) {
++    return { ...base, status: 'FAIL', error: 'fingerprint-failed', reason: `fingerprint-failed: ${e.message}`, policyVersion };
++  }
++  const run = await runCommand(disc.command, projectRoot, opts.timeoutMs);
++  let after;
++  try {
++    after = await computeInputKeyV1(fpArgs);
++  } catch (e) {
++    return { ...base, status: 'FAIL', error: 'fingerprint-failed', reason: `fingerprint-failed: ${e.message}`, policyVersion };
++  }
++
++  const out = { ...base, command: disc.command, commandSource: disc.source, exitCode: run.exitCode, policyVersion };
++  if (run.timedOut) {
++    out.status = 'FAIL';
++    out.error = 'timeout';
++    out.reason = `timeout: rerun exceeded ${opts.timeoutMs}ms (timeout = red)`;
++  } else if (before.hash !== after.hash) {
++    out.status = 'FAIL';
++    out.error = 'stale-inputs';
++    out.reason = 'stale-inputs: input fingerprint changed during the authoritative rerun';
++  } else if (run.exitCode !== 0) {
++    out.status = 'FAIL';
++    out.error = 'test-failed';
++    out.reason = `test-failed: rerun exited ${run.exitCode}`;
++  } else {
++    out.status = 'PASS';
++    out.reason = 'rerun passed (exit 0)';
++  }
++  out.fpHash = after.hash;
++  return out;
++}
++
++// ---------- 聚合（裁定 8：最差项；未执行永不记 PASS） ----------
++
++function aggregateOf(projectRun, judged) {
++  const statuses = judged.map((p) => p.status);
++  if (projectRun.status === 'FAIL' || statuses.includes('FAIL')) return 'FAIL';
++  if (statuses.includes('EXEMPT')) return 'EXEMPT'; // 豁免是独立结果，不与测试绿混记
++  if (projectRun.status === 'PASS') return 'PASS';
++  return 'NOT_APPLICABLE'; // SKIP-EXEC + 无 FAIL/EXEMPT 项（含空集合）
++}
++
++// ---------- 主流程 ----------
++
++async function runLint(opts) {
++  const projectRoot = path.resolve(opts.project);
++
++  let cfg;
++  try {
++    cfg = loadProjectConfig(projectRoot);
++  } catch (e) {
++    return emit(opts, hardFail(e.code ?? 'invalid-config', e.message), 1);
++  }
++  if (cfg.enforce !== null && !VALID_ENFORCE.has(cfg.enforce)) {
++    return emit(opts, hardFail('invalid-config', `invalid enforce value: ${cfg.enforce} (expected tdd-driven-only | all-changes)`), 1);
++  }
++
++  let diff;
++  try {
++    diff = resolveDiff(projectRoot, opts.base);
++  } catch (e) {
++    if (e instanceof UsageError) return emit(opts, { error: 'invalid-args', message: e.message }, 2);
++    return emit(opts, hardFail('diff-failed', e.message), 1);
++  }
++
++  const set = buildInspectionSet(projectRoot, diff, opts.change);
++  if (opts.change !== null && !existsSync(changeDirOf(projectRoot, opts.change))) {
++    return emit(opts, hardFail('change-not-found', `change not found: ${opts.change}` , diff.warnings), 1);
++  }
++
++  // ①②③
++  const judged = set.map((c) => preJudge(c, projectRoot, opts, cfg, diff));
++
++  // ④ 项目级重跑（docs-only / 全 EXEMPT 免重跑；裁定 1 的 trusted 源执法点）
++  const decision = decideRerun(diff, judged);
++  opts.rerunWaivedWhy = decision.why;
++  const fpArgs = { projectRoot, planningRoot: projectRoot, include: cfg.include ?? [] };
++  const projectRun = await executeProjectRun(opts, projectRoot, cfg, decision.demand, judged, fpArgs);
++  const projectRunOut = {
++    status: projectRun.status,
++    reason: projectRun.reason,
++  };
++  if (projectRun.error) projectRunOut.error = projectRun.error;
++  if (projectRun.command !== undefined) {
++    projectRunOut.command = projectRun.command;
++    projectRunOut.commandSource = projectRun.commandSource;
++    projectRunOut.exitCode = projectRun.exitCode;
++  }
++
++  // ⑤⑥⑦（对 pending 的在范围 change；EXEMPT/身份决策已终局）
++  for (const p of judged) {
++    if (!p.pending) continue;
++    if (projectRun.status === 'FAIL' && (projectRun.error === 'fingerprint-failed')) {
++      p.status = 'FAIL';
++      p.reason = projectRun.reason;
++      continue;
++    }
++    finishJudge(p, projectRoot, cfg, projectRun.fpHash ?? (await computeInputKeyV1(fpArgs)).hash, projectRun.policyVersion ?? null);
++  }
++
++  const changes = judged.map((p) => {
++    const entry = { name: p.name, status: p.status, reason: p.reason };
++    if (p.diagnostics.length > 0) entry.diagnostics = p.diagnostics;
++    return entry;
++  });
++
++  const aggregate = aggregateOf(projectRun, judged);
++  return emit(opts, {
++    aggregate,
++    projectRun: projectRunOut,
++    changes,
++    base: diff.base,
++    warnings: diff.warnings,
++  }, aggregate === 'FAIL' ? 1 : 0);
++}
++
++async function main() {
++  const argv = process.argv.slice(2);
++  let opts;
++  try {
++    opts = parseArgs(argv);
++  } catch (e) {
++    const json = argv.includes('--json');
++    return emit({ json }, { error: 'invalid-args', message: e.message }, 2);
++  }
++  try {
++    return await runLint(opts);
++  } catch (e) {
++    return emit(opts, hardFail(e?.code ?? 'internal-error', e?.message ?? String(e)), 1);
++  }
++}
++
++main().then((code) => {
++  process.exitCode = code;
++}).catch((e) => {
++  process.stderr.write(`e2e-lint: internal error: ${e?.stack ?? e}\n`);
++  process.exitCode = 1;
++});
+diff --git a/test/extensions/tdd-e2e-lint.test.ts b/test/extensions/tdd-e2e-lint.test.ts
+new file mode 100644
+index 0000000..ceca842
+--- /dev/null
++++ b/test/extensions/tdd-e2e-lint.test.ts
+@@ -0,0 +1,695 @@
++// test/extensions/tdd-e2e-lint.test.ts
++// e2e-lint --gate 权威判定（Task 5）：判定表真值表全分支 + brief 8 条 P0 用例。
++// 判定顺序：①有效 schema（元数据无效=FAIL）→②受检集合（diff 身份决策）→③EXEMPT 授权
++// →④项目级重跑（docs-only SKIP-EXEC / code-only 必跑）→⑤快照绑定→⑥台账对账→⑦发布契约
++// →聚合取最差项；退出码 0 ∈ {PASS, EXEMPT, NOT_APPLICABLE}，1 = FAIL。
++import { it, expect, afterAll } from 'vitest';
++import { spawnSync, execSync } from 'node:child_process';
++import * as fs from 'node:fs';
++import * as os from 'node:os';
++import * as path from 'node:path';
++import { computePlanningHash } from '../../extensions/tdd-e2e/scripts/lib/bundle.mjs';
++
++const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
++const lintScript = path.join(repoRoot, 'extensions', 'tdd-e2e', 'scripts', 'e2e-lint.mjs');
++const gateScript = path.join(repoRoot, 'extensions', 'tdd-e2e', 'scripts', 'e2e-gate.mjs');
++
++const tempDirs: string[] = [];
++afterAll(() => {
++  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
++});
++
++function git(root: string, args: string): void {
++  execSync(`git ${args}`, { cwd: root, stdio: 'pipe' });
++}
++function headSha(root: string): string {
++  return execSync('git rev-parse HEAD', { cwd: root, encoding: 'utf8' }).trim();
++}
++function write(root: string, rel: string, content: string): void {
++  const abs = path.join(root, rel);
++  fs.mkdirSync(path.dirname(abs), { recursive: true });
++  fs.writeFileSync(abs, content);
++}
++function commitAll(root: string, msg: string): void {
++  git(root, 'add -A');
++  git(root, `-c user.email=t@t -c user.name=t commit -qm "${msg}"`);
++}
++
++interface ProjectOpts {
++  config?: unknown; // 对象则 JSON 序列化；字符串则原样写入
++  pkg?: unknown;
++  files?: Record<string, string>;
++}
++
++function makeProject(opts: ProjectOpts = {}): string {
++  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-lint-'));
++  tempDirs.push(root);
++  write(root, 'src/a.ts', 'export const a = 1;\n');
++  write(root, 'README.md', '# demo\n');
++  if (opts.config !== undefined) {
++    write(root, 'tdd-e2e.config.json', typeof opts.config === 'string' ? opts.config : JSON.stringify(opts.config));
++  }
++  if (opts.pkg !== undefined) {
++    write(root, 'package.json', typeof opts.pkg === 'string' ? opts.pkg : JSON.stringify(opts.pkg));
++  }
++  for (const [rel, content] of Object.entries(opts.files ?? {})) write(root, rel, content);
++  git(root, 'init -q -b main');
++  commitAll(root, 'init');
++  return root;
++}
++
++const GREEN_CMD = 'node -e "process.exit(0)"';
++const COUNTER_CMD = `node -e "require('fs').appendFileSync('ran.log','x')"`;
++
++const SPEC_DELTA = [
++  '## ADDED Requirements',
++  '',
++  '### Requirement: Echo behavior',
++  'Users SHALL echo input.',
++  '',
++  '#### Scenario: Basic echo',
++  '- **WHEN** input is given',
++  '- **THEN** it is echoed',
++  '',
++  '#### Scenario: Empty input',
++  '- **WHEN** input is empty',
++  '- **THEN** nothing is echoed',
++  '',
++].join('\n');
++
++// 场景重名：同一 requirement 下两个同名 h4 子标题（不限字面 Scenario:，任意 h4 都算场景）
++const SPEC_DUPLICATE = [
++  '## ADDED Requirements',
++  '',
++  '### Requirement: Echo behavior',
++  'Users SHALL echo input.',
++  '',
++  '#### Scenario: Basic echo',
++  '- **WHEN** input is given',
++  '- **THEN** it is echoed',
++  '',
++  '#### Scenario: Basic echo',
++  '- **WHEN** input is given twice',
++  '- **THEN** it is echoed twice',
++  '',
++].join('\n');
++
++// 零场景：requirement 下没有 h4 子标题
++const SPEC_ZERO_SCENARIO = [
++  '## ADDED Requirements',
++  '',
++  '### Requirement: Echo behavior',
++  'Users SHALL echo input.',
++  '',
++].join('\n');
++
++const LEDGER_HEADER = [
++  '# Tests',
++  '',
++  '| 能力 | 需求 | 场景 | 用例 | 测试路径 | 状态 |',
++  '| ---- | ---- | ---- | ---- | -------- | ---- |',
++].join('\n');
++
++const LEDGER_GREEN = [
++  LEDGER_HEADER,
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / Basic echo` | happy | `tests/echo.test.ts#basic` | 绿 |',
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / Empty input` | edge | `tests/echo.test.ts#empty` | 绿 |',
++  '',
++].join('\n');
++
++const LEDGER_UNKNOWN_ROW = [
++  LEDGER_HEADER,
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / Basic echo` | happy | `tests/echo.test.ts#basic` | 绿 |',
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / Empty input` | edge | `tests/echo.test.ts#empty` | 绿 |',
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / No such` | ghost | `tests/echo.test.ts#ghost` | 绿 |',
++  '',
++].join('\n');
++
++// 映射缺失：只覆盖 Basic echo，Empty input 无台账条目
++const LEDGER_PARTIAL = [
++  LEDGER_HEADER,
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / Basic echo` | happy | `tests/echo.test.ts#basic` | 绿 |',
++  '',
++].join('\n');
++
++// 台账未全绿：一绿一计划（台账全绿 ⇔ evidence 绿）
++const LEDGER_NOT_GREEN = [
++  LEDGER_HEADER,
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / Basic echo` | happy | `tests/echo.test.ts#basic` | 绿 |',
++  '| `cap` | `### Requirement: Echo behavior` | `#Echo behavior / Empty input` | edge | `tests/echo.test.ts#empty` | 计划 |',
++  '',
++].join('\n');
++
++const SKIP_META = 'schema: tdd-driven\nx-tdd-e2e.skip: true\nx-tdd-e2e.skip_reason: upstream flake\n';
++
++interface ChangeOpts {
++  meta?: string | null;
++  spec?: string | null;
++  ledger?: string | null;
++  tasks?: string | null;
++}
++
++function addChange(root: string, name: string, opts: ChangeOpts = {}): void {
++  const base = `openspec/changes/${name}`;
++  if (opts.meta !== null) write(root, `${base}/.openspec.yaml`, opts.meta ?? 'schema: tdd-driven\n');
++  if (opts.spec !== null) write(root, `${base}/specs/cap/spec.md`, opts.spec ?? SPEC_DELTA);
++  if (opts.ledger !== null) write(root, `${base}/tests/ledger.md`, opts.ledger ?? LEDGER_GREEN);
++  if (opts.tasks !== null) write(root, `${base}/tasks.md`, opts.tasks ?? '- [x] 1.1 tests written\n');
++}
++
++function finalize(root: string, change = 'c1'): { code: number | null; stdout: string } {
++  const r = spawnSync(process.execPath, [gateScript, '--change', change, '--project', root, '--finalize', '--json'], {
++    encoding: 'utf-8',
++    env: { ...process.env, CI: '' },
++  });
++  return { code: r.status, stdout: r.stdout ?? '' };
++}
++
++interface LintRun {
++  code: number | null;
++  stdout: string;
++  stderr: string;
++  json: any;
++}
++
++function runLint(args: string[], env: Record<string, string> = {}): LintRun {
++  const argv = args.includes('--json') ? args : [...args, '--json'];
++  const r = spawnSync(process.execPath, [lintScript, ...argv], {
++    encoding: 'utf-8',
++    env: { ...process.env, CI: '', ...env },
++  });
++  const stdout = r.stdout ?? '';
++  let json: unknown = null;
++  try {
++    json = JSON.parse(stdout);
++  } catch {
++    /* 非 JSON 输出时保持 null，由断言报错 */
++  }
++  return { code: r.status, stdout, stderr: r.stderr ?? '', json };
++}
++
++// ---------- ① 有效 schema 解析（元数据无效 = FAIL 独立错误路径） ----------
++
++it('元数据无效/缺失且 enforce=tdd-driven-only → FAIL（schema 绕行防御）', async () => {
++  // (a) .openspec.yaml 缺失
++  const p1 = makeProject({ config: { command: GREEN_CMD, enforce: 'tdd-driven-only' } });
++  addChange(p1, 'c1', { meta: null });
++  commitAll(p1, 'add c1');
++  const r1 = runLint(['--gate', '--change', 'c1', '--project', p1, '--base', 'HEAD~1']);
++  expect(r1.code).toBe(1);
++  expect(r1.json.aggregate).toBe('FAIL');
++  expect(r1.json.changes[0].reason).toContain('schema-bypass');
++
++  // (b) schema 键缺失（元数据在、有效 schema 不可判）
++  const p2 = makeProject({ config: { command: GREEN_CMD, enforce: 'tdd-driven-only' } });
++  addChange(p2, 'c1', { meta: 'created: 2026-11-27\n' });
++  commitAll(p2, 'add c1');
++  const r2 = runLint(['--gate', '--change', 'c1', '--project', p2, '--base', 'HEAD~1']);
++  expect(r2.json.aggregate).toBe('FAIL');
++  expect(r2.json.changes[0].reason).toContain('schema-bypass');
++
++  // (c) 元数据无效（schema 空值）——独立错误路径，无 enforce 也 FAIL
++  const p3 = makeProject({ config: { command: GREEN_CMD } });
++  addChange(p3, 'c1', { meta: "schema: ''\n" });
++  commitAll(p3, 'add c1');
++  const r3 = runLint(['--gate', '--change', 'c1', '--project', p3, '--base', 'HEAD~1']);
++  expect(r3.code).toBe(1);
++  expect(r3.json.aggregate).toBe('FAIL');
++  expect(r3.json.changes[0].reason).toContain('invalid-metadata');
++
++  // (d) .openspec.yaml 不可读为文件（目录占位）→ 解析失败 = 无效
++  const p4 = makeProject({ config: { command: GREEN_CMD } });
++  addChange(p4, 'c1');
++  fs.rmSync(path.join(p4, 'openspec', 'changes', 'c1', '.openspec.yaml'));
++  fs.mkdirSync(path.join(p4, 'openspec', 'changes', 'c1', '.openspec.yaml'));
++  commitAll(p4, 'add c1');
++  const r4 = runLint(['--gate', '--change', 'c1', '--project', p4, '--base', 'HEAD~1']);
++  expect(r4.json.aggregate).toBe('FAIL');
++  expect(r4.json.changes[0].reason).toContain('invalid-metadata');
++});
++
++it('enforce 取值非法 → fail-closed invalid-config', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD, enforce: 'everything' } });
++  addChange(proj, 'c1');
++  commitAll(proj, 'add c1');
++  const r = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(1);
++  expect(r.json.error).toBe('invalid-config');
++  expect(r.json.aggregate).toBe('FAIL');
++});
++
++it('有效 schema 解析顺序：显式覆盖 > change 元数据 > 项目默认 > spec-driven', async () => {
++  // 元数据 schema: spec-driven + 无 enforce → 执法范围外 NOT_APPLICABLE；
++  // --schema tdd-driven（受信输入显式覆盖）→ 收进执法范围（无绿证据 → FAIL）
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  addChange(proj, 'c1', { meta: 'schema: spec-driven\n', spec: null, ledger: null });
++  commitAll(proj, 'add c1');
++  const base = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(base.json.changes[0].status).toBe('NOT_APPLICABLE');
++  expect(base.json.changes[0].reason).toContain('out-of-scope');
++
++  const over = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1', '--schema', 'tdd-driven']);
++  expect(over.code).toBe(1);
++  expect(over.json.changes[0].status).toBe('FAIL'); // 0-task/无证据同样受限
++});
++
++it('enforce: all-changes = 全员收测试门禁，但不强求无 tests 工件的 schema 补台账', async () => {
++  // (a) spec-driven（无 tests 工件）：不欠台账（无 delta 不 FAIL），但必须有绿证据
++  const p1 = makeProject({ config: { command: GREEN_CMD, enforce: 'all-changes' } });
++  addChange(p1, 'c1', { meta: 'schema: spec-driven\n', spec: null, ledger: null });
++  commitAll(p1, 'add c1');
++  expect(finalize(p1, 'c1').code).toBe(0);
++  const r1 = runLint(['--gate', '--change', 'c1', '--project', p1, '--base', 'HEAD~1']);
++  expect(r1.code).toBe(0);
++  expect(r1.json.changes[0].status).toBe('PASS'); // 不因无台账 FAIL
++
++  // (b) 无绿证据 → FAIL（全员收测试门禁，不是只管 tdd-driven）
++  const p2 = makeProject({ config: { command: GREEN_CMD, enforce: 'all-changes' } });
++  addChange(p2, 'c2', { meta: 'schema: spec-driven\n', spec: null, ledger: null });
++  commitAll(p2, 'add c2');
++  const r2 = runLint(['--gate', '--change', 'c2', '--project', p2, '--base', 'HEAD~1']);
++  expect(r2.code).toBe(1);
++  expect(r2.json.changes[0].reason).toContain('no-evidence');
++
++  // (c) tdd-driven（有 tests 工件）仍欠台账：零场景且无 skip_specs → FAIL
++  const p3 = makeProject({ config: { command: GREEN_CMD, enforce: 'all-changes' } });
++  addChange(p3, 'c3', { spec: SPEC_ZERO_SCENARIO, ledger: null });
++  commitAll(p3, 'add c3');
++  expect(finalize(p3, 'c3').code).toBe(0);
++  const r3 = runLint(['--gate', '--change', 'c3', '--project', p3, '--base', 'HEAD~1']);
++  expect(r3.code).toBe(1);
++  expect(r3.json.changes[0].reason).toContain('no-scenarios');
++});
++
++it('元数据编辑规则：修改既有 change 的 schema/豁免字段须授权记录，未授权 = FAIL', async () => {
++  // (a) 既有 change 把 schema: tdd-driven 改成 spec-driven（脱管企图）→ 未授权 FAIL
++  const p1 = makeProject({ config: { command: GREEN_CMD } });
++  addChange(p1, 'c1');
++  commitAll(p1, 'add c1');
++  const base1 = headSha(p1);
++  write(p1, 'openspec/changes/c1/.openspec.yaml', 'schema: spec-driven\n');
++  const r1 = runLint(['--gate', '--change', 'c1', '--project', p1, '--base', base1]);
++  expect(r1.code).toBe(1);
++  expect(r1.json.changes[0].reason).toContain('unauthorized-metadata-edit');
++
++  // (b) 新授权记录（受审快照 = 当前规划面）→ 编辑获准
++  const p2 = makeProject({ config: { command: GREEN_CMD } });
++  addChange(p2, 'c1', { meta: 'schema: tdd-driven\nx-tdd-e2e.skip_reason: old reason\n' });
++  commitAll(p2, 'add c1');
++  const base2 = headSha(p2);
++  write(p2, 'openspec/changes/c1/.openspec.yaml', 'schema: tdd-driven\nx-tdd-e2e.skip_reason: new reason\n');
++  const snapshot = computePlanningHash(path.join(p2, 'openspec', 'changes', 'c1'));
++  write(p2, 'tdd-e2e.config.json', JSON.stringify({
++    command: GREEN_CMD,
++    allowlist: [JSON.stringify({ change: 'c1', snapshot, scope: ['openspec/changes/c1/**'], approver: 'alice' })],
++  }));
++  expect(finalize(p2, 'c1').code).toBe(0); // 编辑后重新收尾（键含元数据）
++  const r2 = runLint(['--gate', '--change', 'c1', '--project', p2, '--base', base2]);
++  expect(r2.json.changes[0].reason).not.toContain('unauthorized-metadata-edit');
++  expect(r2.json.changes[0].status).toBe('PASS');
++});
++
++// ---------- 真值表：项目级 e2e 重跑决策 ----------
++
++it('docs-only：diff⊂文档路径 → 项目级记 SKIP-EXEC（非 PASS），无在范围 change → NOT_APPLICABLE', async () => {
++  const proj = makeProject({ config: { command: COUNTER_CMD } });
++  write(proj, 'docs/guide.md', '# guide\n');
++  commitAll(proj, 'docs only');
++  const r = runLint(['--gate', '--project', proj]); // 缺省 --base：无 origin/main → HEAD~1 + warning
++  expect(r.code).toBe(0);
++  const j = r.json;
++  expect(j.aggregate).toBe('NOT_APPLICABLE');
++  expect(j.projectRun.status).toBe('SKIP-EXEC');
++  expect(j.changes).toEqual([]);
++  expect(j.warnings.join('\n')).toContain('HEAD~1');
++  expect(fs.existsSync(path.join(proj, 'ran.log'))).toBe(false); // 免重跑（非 PASS）
++});
++
++it('code-only（无 change 目录变动）：必须重跑，重跑绿才 PASS', async () => {
++  const proj = makeProject({
++    config: { command: COUNTER_CMD },
++    files: { 'openspec/changes/old/.openspec.yaml': 'schema: tdd-driven\n' }, // 未触碰的 change 不入受检集合
++  });
++  write(proj, 'src/a.ts', 'export const a = 2;\n');
++  commitAll(proj, 'touch src');
++  const r = runLint(['--gate', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(0);
++  const j = r.json;
++  expect(j.projectRun.status).toBe('PASS');
++  expect(j.aggregate).toBe('PASS');
++  expect(j.changes).toEqual([]); // 空集合 → 无对账项
++  expect(fs.readFileSync(path.join(proj, 'ran.log'), 'utf8')).toBe('x'); // 真实执行过（调用计数）
++
++  // 重跑红 → FAIL（红灯永不记 PASS）
++  const red = makeProject({ config: { command: 'node -e "process.exit(1)"' } });
++  write(red, 'src/a.ts', 'export const a = 2;\n');
++  commitAll(red, 'touch src');
++  const r2 = runLint(['--gate', '--project', red, '--base', 'HEAD~1']);
++  expect(r2.code).toBe(1);
++  expect(r2.json.aggregate).toBe('FAIL');
++  expect(r2.json.projectRun.status).toBe('FAIL');
++});
++
++it("'CI 不执行 change-metadata'：发现链只落到 change-metadata 源 → FAIL no-trusted-command（命令不执行）", async () => {
++  const proj = makeProject(); // 无 config / package.json 受信命令
++  addChange(proj, 'c1', { meta: `schema: tdd-driven\nx-tdd-e2e.command: ${COUNTER_CMD}\n` });
++  commitAll(proj, 'add c1');
++  const r = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(1);
++  const j = r.json;
++  expect(j.aggregate).toBe('FAIL');
++  expect(j.projectRun.error).toBe('no-trusted-command');
++  expect(fs.existsSync(path.join(proj, 'ran.log'))).toBe(false); // change 级命令不被执行
++});
++
++it('命令链全空且无豁免 → FAIL no-command（fail-closed，不"没配就绿"）', async () => {
++  const proj = makeProject();
++  write(proj, 'src/a.ts', 'export const a = 2;\n');
++  commitAll(proj, 'touch src');
++  const r = runLint(['--gate', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(1);
++  expect(r.json.projectRun.error).toBe('no-command');
++});
++
++// ---------- 真值表 PASS 基线 ----------
++
++it('真值表 PASS 基线：受信执行＋快照绑定＋台账/发布契约全过 → PASS', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  addChange(proj, 'c1');
++  commitAll(proj, 'add c1');
++  expect(finalize(proj, 'c1').code).toBe(0);
++  const r = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(0);
++  const j = r.json;
++  expect(j.aggregate).toBe('PASS');
++  expect(j.projectRun.status).toBe('PASS');
++  expect(j.changes[0]).toMatchObject({ name: 'c1', status: 'PASS' });
++});
++
++it('merge queue：合成结果 vs 目标分支基线（--base 传目标分支）', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  const targetBase = headSha(proj); // 目标分支基线
++  git(proj, 'checkout -qb feature');
++  addChange(proj, 'c1');
++  write(proj, 'src/a.ts', 'export const a = 2;\n');
++  commitAll(proj, 'feature work');
++  expect(finalize(proj, 'c1').code).toBe(0);
++  git(proj, 'checkout -q main');
++  git(proj, '-c user.email=t@t -c user.name=t merge -q --no-ff -m merge feature'); // 合成结果
++  const r = runLint(['--gate', '--project', proj, '--base', targetBase]);
++  expect(r.code).toBe(0);
++  const j = r.json;
++  expect(j.aggregate).toBe('PASS');
++  expect(j.changes[0]).toMatchObject({ name: 'c1', status: 'PASS' });
++});
++
++// ---------- ② 受检集合身份决策（新增/迁移/删除/空集合） ----------
++
++it('身份决策：迁移按迁移后身份（含新归档 archive/YYYY-MM-DD-<name>），旧身份删除记 NOT_APPLICABLE', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  addChange(proj, 'c1');
++  commitAll(proj, 'add c1');
++  expect(finalize(proj, 'c1').code).toBe(0);
++  commitAll(proj, 'commit bundle'); // E3：bundle 随 change 入提交
++  const base = headSha(proj);
++  fs.mkdirSync(path.join(proj, 'openspec', 'changes', 'archive'), { recursive: true });
++  git(proj, 'mv openspec/changes/c1 openspec/changes/archive/2026-11-27-c1');
++  commitAll(proj, 'managed archive move');
++  const r = runLint(['--gate', '--project', proj, '--base', base]);
++  expect(r.code).toBe(0);
++  const j = r.json;
++  const byName = Object.fromEntries(j.changes.map((c: any) => [c.name, c]));
++  expect(byName['archive/2026-11-27-c1']).toMatchObject({ status: 'PASS' }); // 按迁移后身份受判
++  expect(byName.c1.status).toBe('NOT_APPLICABLE');
++  expect(byName.c1.reason).toContain('deleted');
++  expect(j.aggregate).toBe('PASS');
++});
++
++it('身份决策：删除须确认清理完整——干净删除 NOT_APPLICABLE，生成记录残片 FAIL', async () => {
++  // 干净删除
++  const p1 = makeProject({ config: { command: GREEN_CMD } });
++  addChange(p1, 'c1');
++  commitAll(p1, 'add c1');
++  const base1 = headSha(p1);
++  git(p1, 'rm -rq openspec/changes/c1');
++  commitAll(p1, 'delete change');
++  const r1 = runLint(['--gate', '--project', p1, '--base', base1]);
++  expect(r1.code).toBe(0);
++  expect(r1.json.changes[0]).toMatchObject({ name: 'c1', status: 'NOT_APPLICABLE' });
++  expect(r1.json.changes[0].reason).toContain('deleted');
++
++  // 删除后留 evidence 残片 → 清理不完整 FAIL
++  const p2 = makeProject({ config: { command: GREEN_CMD } });
++  addChange(p2, 'c1');
++  commitAll(p2, 'add c1');
++  const base2 = headSha(p2);
++  git(p2, 'rm -rq openspec/changes/c1');
++  commitAll(p2, 'delete change');
++  write(p2, 'openspec/changes/c1/evidence/leftover.json', '{}');
++  const r2 = runLint(['--gate', '--project', p2, '--base', base2]);
++  expect(r2.code).toBe(1);
++  expect(r2.json.changes[0].reason).toContain('incomplete-deletion');
++});
++
++// ---------- ③ EXEMPT 授权（受信授权记录） ----------
++
++it('EXEMPT 需受信授权记录：glob 不授权、快照变化授权失效', async () => {
++  // (a) 裸 glob/名称条目只筛候选，不作授权 → FAIL
++  const p1 = makeProject({ config: { command: COUNTER_CMD, allowlist: ['c1', 'openspec/changes/c1/**'] } });
++  addChange(p1, 'c1', { meta: SKIP_META });
++  commitAll(p1, 'add c1');
++  const r1 = runLint(['--gate', '--change', 'c1', '--project', p1, '--base', 'HEAD~1']);
++  expect(r1.code).toBe(1);
++  expect(r1.json.aggregate).toBe('FAIL');
++  expect(r1.json.changes[0].reason).toContain('unauthorized');
++
++  // (b) 结构化记录命中身份但受审快照 hash 不符 → 授权失效 → FAIL
++  const p2 = makeProject({
++    config: {
++      command: COUNTER_CMD,
++      allowlist: [JSON.stringify({ change: 'c1', snapshot: '0'.repeat(64), scope: ['openspec/changes/c1/**'], approver: 'alice' })],
++    },
++  });
++  addChange(p2, 'c1', { meta: SKIP_META });
++  commitAll(p2, 'add c1');
++  const r2 = runLint(['--gate', '--change', 'c1', '--project', p2, '--base', 'HEAD~1']);
++  expect(r2.code).toBe(1);
++  expect(r2.json.changes[0].reason).toContain('authorization-stale');
++
++  // (c) 有效授权（身份＋受审快照 hash＋范围＋批准人）→ EXEMPT 独立结果、免重跑
++  const p3 = makeProject();
++  addChange(p3, 'c1', { meta: SKIP_META });
++  const snapshot = computePlanningHash(path.join(p3, 'openspec', 'changes', 'c1'));
++  write(p3, 'tdd-e2e.config.json', JSON.stringify({
++    command: COUNTER_CMD,
++    allowlist: [JSON.stringify({ change: 'c1', snapshot, scope: ['openspec/changes/c1/**'], approver: 'alice' })],
++  }));
++  git(p3, 'add tdd-e2e.config.json');
++  git(p3, '-c user.email=t@t -c user.name=t commit -qm policy'); // 受信策略先入基线（diff 只含 change）
++  commitAll(p3, 'add c1');
++  const r3 = runLint(['--gate', '--change', 'c1', '--project', p3, '--base', 'HEAD~1']);
++  expect(r3.code).toBe(0);
++  const j3 = r3.json;
++  expect(j3.aggregate).toBe('EXEMPT');
++  expect(j3.changes[0].status).toBe('EXEMPT');
++  expect(j3.changes[0].reason).toContain('alice');
++  expect(j3.projectRun.status).toBe('SKIP-EXEC'); // 免重跑（凭授权记录）
++  expect(fs.existsSync(path.join(p3, 'ran.log'))).toBe(false);
++
++  // (d) 记录缺批准人 = 不完整记录，不作授权 → FAIL
++  const p4 = makeProject();
++  addChange(p4, 'c1', { meta: SKIP_META });
++  const snap4 = computePlanningHash(path.join(p4, 'openspec', 'changes', 'c1'));
++  write(p4, 'tdd-e2e.config.json', JSON.stringify({
++    command: COUNTER_CMD,
++    allowlist: [JSON.stringify({ change: 'c1', snapshot: snap4, scope: ['**'] })],
++  }));
++  git(p4, 'add tdd-e2e.config.json');
++  git(p4, '-c user.email=t@t -c user.name=t commit -qm policy');
++  commitAll(p4, 'add c1');
++  const r4 = runLint(['--gate', '--change', 'c1', '--project', p4, '--base', 'HEAD~1']);
++  expect(r4.code).toBe(1);
++  expect(r4.json.changes[0].reason).toContain('unauthorized');
++});
++
++it('skip 无 reason 不构成豁免声明，照常收测试门禁（0-task 受限）', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  addChange(proj, 'c1', { meta: 'schema: tdd-driven\nx-tdd-e2e.skip: true\n', tasks: '- bullet one\n' });
++  commitAll(proj, 'add c1');
++  const r = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(1);
++  expect(r.json.changes[0].status).toBe('FAIL'); // 无绿证据（蕴含式：0-task 同样受限）
++});
++
++// ---------- ⑤ 快照绑定（从最终候选重算组合键） ----------
++
++it('快照绑定：finalize 后改 src → --gate 判 FAIL（stale-inputs）', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  addChange(proj, 'c1');
++  commitAll(proj, 'add c1');
++  expect(finalize(proj, 'c1').code).toBe(0);
++  write(proj, 'src/a.ts', 'export const a = 2;\n'); // 绿检查后改 src
++  const r = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(1);
++  const j = r.json;
++  expect(j.aggregate).toBe('FAIL');
++  expect(j.changes[0].status).toBe('FAIL');
++  expect(j.changes[0].reason).toContain('stale-inputs');
++});
++
++it('快照绑定：finalize 后改台账 → 组合键变（规划面入键）→ FAIL stale-inputs', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  addChange(proj, 'c1');
++  commitAll(proj, 'add c1');
++  expect(finalize(proj, 'c1').code).toBe(0);
++  write(proj, 'openspec/changes/c1/tests/ledger.md', `${LEDGER_GREEN}// touched\n`);
++  const r = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(1);
++  expect(r.json.changes[0].reason).toContain('stale-inputs');
++});
++
++it('绿检查后移动/修改 bundle 文件 → 旧检查不可放行（联动 Task 4）', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  addChange(proj, 'c1');
++  commitAll(proj, 'add c1');
++  const f = finalize(proj, 'c1');
++  expect(f.code).toBe(0);
++  const runId = JSON.parse(f.stdout).runId;
++  const bundle = path.join(proj, 'openspec', 'changes', 'c1', 'evidence', 'runs', runId);
++  fs.renameSync(path.join(bundle, 'e2e-result.json'), path.join(bundle, 'moved.json'));
++  const r = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(1);
++  expect(r.json.changes[0].status).toBe('FAIL');
++  expect(r.json.changes[0].reason).toContain('evidence');
++});
++
++// ---------- ⑥ 台账对账（场景 = requirement 下 h4 子标题） ----------
++
++it('台账对账：未知场景引用 FAIL、场景重名 FAIL、映射缺失 FAIL', async () => {
++  // (a) 未知场景引用
++  const p1 = makeProject({ config: { command: GREEN_CMD } });
++  addChange(p1, 'c1', { ledger: LEDGER_UNKNOWN_ROW });
++  commitAll(p1, 'add c1');
++  expect(finalize(p1, 'c1').code).toBe(0);
++  const r1 = runLint(['--gate', '--change', 'c1', '--project', p1, '--base', 'HEAD~1']);
++  expect(r1.code).toBe(1);
++  expect(r1.json.changes[0].reason).toContain('unknown');
++
++  // (b) 场景重名（同 requirement 下同名 h4）→ FAIL + 诊断
++  const p2 = makeProject({ config: { command: GREEN_CMD } });
++  addChange(p2, 'c1', { spec: SPEC_DUPLICATE });
++  commitAll(p2, 'add c1');
++  expect(finalize(p2, 'c1').code).toBe(0);
++  const r2 = runLint(['--gate', '--change', 'c1', '--project', p2, '--base', 'HEAD~1']);
++  expect(r2.code).toBe(1);
++  expect(r2.json.changes[0].reason).toContain('duplicate');
++  expect(r2.json.changes[0].diagnostics.join('\n')).toContain('Basic echo');
++
++  // (c) 映射缺失（场景无台账条目）
++  const p3 = makeProject({ config: { command: GREEN_CMD } });
++  addChange(p3, 'c1', { ledger: LEDGER_PARTIAL });
++  commitAll(p3, 'add c1');
++  expect(finalize(p3, 'c1').code).toBe(0);
++  const r3 = runLint(['--gate', '--change', 'c1', '--project', p3, '--base', 'HEAD~1']);
++  expect(r3.code).toBe(1);
++  expect(r3.json.changes[0].reason).toContain('unmapped');
++});
++
++it('台账全绿 ⇔ evidence 绿：绿 bundle 下台账仍有计划/红 → FAIL', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  addChange(proj, 'c1', { ledger: LEDGER_NOT_GREEN });
++  commitAll(proj, 'add c1');
++  expect(finalize(proj, 'c1').code).toBe(0);
++  const r = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(1);
++  expect(r.json.changes[0].reason).toContain('ledger-not-green');
++});
++
++it('无 delta / 零场景 → 按 skip_specs 判 NOT_APPLICABLE 或 FAIL', async () => {
++  // skip_specs: true → 免场景对账，记 NOT_APPLICABLE（不因此 PASS；项目级 e2e 不免）
++  const p1 = makeProject({ config: { command: GREEN_CMD } });
++  addChange(p1, 'c1', { meta: 'schema: tdd-driven\nskip_specs: true\n', spec: SPEC_ZERO_SCENARIO, ledger: null });
++  commitAll(p1, 'add c1');
++  expect(finalize(p1, 'c1').code).toBe(0);
++  const r1 = runLint(['--gate', '--change', 'c1', '--project', p1, '--base', 'HEAD~1']);
++  expect(r1.code).toBe(0);
++  expect(r1.json.changes[0].status).toBe('NOT_APPLICABLE');
++
++  // 无 skip_specs → FAIL（tdd-driven 必须有可对账场景）
++  const p2 = makeProject({ config: { command: GREEN_CMD } });
++  addChange(p2, 'c1', { spec: SPEC_ZERO_SCENARIO, ledger: null });
++  commitAll(p2, 'add c1');
++  expect(finalize(p2, 'c1').code).toBe(0);
++  const r2 = runLint(['--gate', '--change', 'c1', '--project', p2, '--base', 'HEAD~1']);
++  expect(r2.code).toBe(1);
++  expect(r2.json.changes[0].reason).toContain('no-scenarios');
++});
++
++// ---------- ⑦ 发布契约（produces 齐全、清单校验） ----------
++
++it('发布契约：produces 声明缺件 → FAIL missing-produces', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD, produces: ['dist/app.js'] } });
++  addChange(proj, 'c1');
++  commitAll(proj, 'add c1');
++  write(proj, 'dist/app.js', 'artifact\n'); // 未跟踪制品（不入指纹，差异不引入 stale）
++  expect(finalize(proj, 'c1').code).toBe(0); // 收尾时制品在场
++  fs.rmSync(path.join(proj, 'dist', 'app.js')); // 发布前制品消失
++  const r = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(1);
++  expect(r.json.changes[0].reason).toContain('missing-produces');
++});
++
++it('发布契约：制品清单内容复验（verifyBundle 只做结构校验，内容复验在权威判定）', async () => {
++  const proj = makeProject({
++    config: {
++      command: `node -e "const fs=require('fs');if(!fs.existsSync('dist/app.js')){fs.mkdirSync('dist',{recursive:true});fs.writeFileSync('dist/app.js','hello')}"`,
++      produces: ['dist/app.js'],
++      collect: ['dist/*'],
++    },
++  });
++  addChange(proj, 'c1');
++  commitAll(proj, 'add c1');
++  const f = finalize(proj, 'c1');
++  expect(f.code).toBe(0);
++  expect(JSON.parse(f.stdout).artifacts).toHaveLength(1);
++  write(proj, 'dist/app.js', 'tampered'); // 绿检查后改制品内容（未跟踪 → 指纹不变）
++  const r = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(1);
++  expect(r.json.changes[0].reason).toContain('manifest-mismatch');
++});
++
++// ---------- 聚合与输出 ----------
++
++it('聚合取最差项：一 change FAIL → aggregate FAIL', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  addChange(proj, 'c1', { meta: "schema: ''\n" }); // 元数据无效 → FAIL
++  addChange(proj, 'c2'); // 全绿
++  commitAll(proj, 'add changes');
++  expect(finalize(proj, 'c2').code).toBe(0);
++  const r = runLint(['--gate', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code).toBe(1);
++  const j = r.json;
++  expect(j.aggregate).toBe('FAIL');
++  expect(j.changes.map((c: any) => [c.name, c.status])).toEqual([['c1', 'FAIL'], ['c2', 'PASS']]);
++});
++
++it('非 --json 模式：人类可读摘要 + 相同退出码；缺 --gate / 坏 --base → usage 错误 exit 2', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  addChange(proj, 'c1');
++  commitAll(proj, 'add c1');
++  expect(finalize(proj, 'c1').code).toBe(0);
++  const human = spawnSync(process.execPath, [lintScript, '--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1'], {
++    encoding: 'utf-8',
++    env: { ...process.env, CI: '' },
++  });
++  expect(human.status).toBe(0);
++  expect(human.stdout).toContain('AGGREGATE=PASS');
++
++  const noGate = runLint(['--project', proj]);
++  expect(noGate.code).toBe(2);
++  expect(noGate.json.error).toBe('invalid-args');
++
++  const badBase = runLint(['--gate', '--project', proj, '--base', 'no-such-ref']);
++  expect(badBase.code).toBe(2);
++  expect(badBase.json.error).toBe('invalid-args');
++});

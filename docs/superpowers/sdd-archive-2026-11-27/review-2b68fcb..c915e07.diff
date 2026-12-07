@@ -1,0 +1,228 @@
+# Review package: 2b68fcb98967f9c307953e902133d802ca33e45d..HEAD
+
+## Commits
+c915e07 fix(ext): typo warnings channel, pre-commit sample gate entry per review
+
+## Files changed
+ extensions/tdd-e2e/README.md            | 16 +++++++++++-----
+ extensions/tdd-e2e/scripts/e2e-lint.mjs |  8 +++++++-
+ test/extensions/tdd-e2e-lint.test.ts    | 31 +++++++++++++++++++++++++++++++
+ 3 files changed, 49 insertions(+), 6 deletions(-)
+
+## Diff
+diff --git a/extensions/tdd-e2e/README.md b/extensions/tdd-e2e/README.md
+index 59c6460..bcd62b0 100644
+--- a/extensions/tdd-e2e/README.md
++++ b/extensions/tdd-e2e/README.md
+@@ -48,21 +48,22 @@ e2e 命令来源是一个**信任决策**。发现链三级，只有前两级是
+ | 1 | `tdd-e2e.config.json` 的 `command` | ✅ 认 | ✅ 认 |
+ | 2 | `package.json` 的 `scripts["test:e2e"]` | ✅ 认 | ✅ 认 |
+ | 3 | change 级 `.openspec.yaml` 的 `x-tdd-e2e.command` | ❌ **不执行**（`--gate` 判 FAIL `no-trusted-command`） | ✅ 只作本地提示 |
+ 
+ - **change 级键仅本地提示**：本地 `e2e-gate.mjs` 会执行它拿到早反馈，但 CI 的权威重跑
+   永不接受 change 级命令（防止候选侧自带"绿"命令）。staging 记录的 `commandSource` 仅信息性。
+ - **受信源概念**：权威判定读取的是命令定义本身（config / package.json）。最终信任边界是
+   code review + 受保护策略源：PR 把 `command` 改成 `true` 技术上无解（与改 package.json
+   scripts 同级），已知并明示。
+ - 全空且无豁免 → fail-closed（gate `no-command` / lint `no-command`）。
+-- 近似键（`x-tdd-e2e_skip`、裸 `skip_reason`）由 lint/gate 报 typo 诊断。
++- 近似键（`x-tdd-e2e_skip`、裸 `skip_reason`）由 lint 报 typo 诊断（`--json` 输出顶层
++  `warnings` 数组，`metadata-typo:` 前缀；warning 不拦截判定，但值得修——真正的键不会生效）。
+ - **唯一 YAML 样例**（change 级豁免字段全形）：
+ 
+ ```yaml
+ schema: tdd-driven
+ x-tdd-e2e.skip: true
+ x-tdd-e2e.skip_reason: upstream flake，追踪于 ISSUE-123
+ ```
+ 
+ ### 配置发现与 `tdd-e2e.config.json` 字段
+ 
+@@ -175,30 +176,35 @@ CI 样例（单入口；扩展包不附带 CI 配置，各项目自行接线）
+   run: node openspec/tdd-e2e/e2e-lint.mjs --gate --json
+ ```
+ 
+ - gate 结果接入 PR 与 merge queue 的 **required checks** 聚合：缺失、被取消、配置不可读
+   一律**不等于通过**。
+ - 权威重跑只接受受信源命令（config → package.json）；发现链只落到 change-metadata →
+   FAIL `no-trusted-command`。
+ - docs-only 过滤**只影响重跑层**（`--gate` 内部 SKIP-EXEC），不做 CI job 级 paths-filter
+   跳过判定层——免重跑不免判定。
+ - `--base <ref>` 显式传目标分支/合成结果（缺省回退 merge-base）。
+-- **pre-commit**（本地早反馈，仅退出状态，不发布检查、不产生凭证）：
++- **pre-commit**（本地早反馈，仅退出状态，不发布检查、不产生凭证）——入口同 CI（`--gate`，
++  换掉的只是运行时机）：
+ 
+ ```yaml
+ - id: tdd-e2e-local
+   name: tdd-e2e local gate
+-  entry: node openspec/tdd-e2e/e2e-gate.mjs --change <name>
+-  language: system
+-  pass_fail_mode: true
++  entry: node openspec/tdd-e2e/e2e-lint.mjs --gate
++  language: unsupported        # pre-commit ≥ 4.4（旧版用 system）；不装环境，直接跑系统命令
++  pass_filenames: false        # 必须：默认会追加暂存文件名 → lint 用法错误 exit 2
+ ```
+ 
++pre-commit 里 lint 会按 diff 基线自选受检集合；要只看单个 change 加 `--change <name>`
++（与 CI 同参）。`pass_filenames: false` 不可省——`--gate` 不接文件名参数，pre-commit
++默认追加会把暂存文件名当未知参数传进去（exit 2）。
++
+ ## 6. skill 桥接（superpowers，可选加速器）
+ 
+ tdd-driven 的 tests 工件可与 superpowers 测试驱动技能组合：**按 id 引用、双写形态**
+ （`superpowers:` 前缀或裸名），不复制内容、不 vendor、不锁版本。**技能存在与否不影响
+ 正确性**——规范锚是 schema instruction 的内联协议；技能可加严/补充、不可放松，冲突以内联为准。
+ 
+ - `superpowers:test-driven-development`（双写：裸名 `test-driven-development`）：红-绿-重构三步微协议加速器；
+ - `superpowers:verification-before-completion`：收尾取证；
+ - `superpowers:finishing-a-development-branch`：分支收尾（可选）。
+ 
+diff --git a/extensions/tdd-e2e/scripts/e2e-lint.mjs b/extensions/tdd-e2e/scripts/e2e-lint.mjs
+index 12e9fe8..5cc5d63 100644
+--- a/extensions/tdd-e2e/scripts/e2e-lint.mjs
++++ b/extensions/tdd-e2e/scripts/e2e-lint.mjs
+@@ -16,20 +16,21 @@
+  *   裁定 1：权威重跑只接受 trusted 源命令，只落 change-metadata → FAIL no-trusted-command）
+  * → ⑤逐 change 快照绑定（从最终候选重算组合键 v1 与 bundle 记录比对，不一致 = stale = FAIL）
+  * → ⑥台账对账（specs delta requirement 下任意 h4 子标题 = 场景；台账逐场景覆盖、
+  *   拒未知引用/重名；无 delta/零场景按 skip_specs 判 NOT_APPLICABLE 或 FAIL）
+  * → ⑦发布契约（produces 齐全、制品清单内容复验）→ 聚合取最差项。
+  *
+  * 三态输出分离（裁定 8）：stdout JSON = { aggregate, projectRun, changes: [{name,status,reason}] }；
+  * 退出码 0 ∈ {PASS, EXEMPT, NOT_APPLICABLE}，1 = FAIL（元数据无效、no-trusted-command、
+  * stale、对账失败、发布契约不满足等），2 = 用法错误。"未执行"永不记 PASS。
+  * authority 不参与判定（本 CLI 不设 authority 面）；staging 记录 commandSource 仅信息性。
++ * 元数据近似键 typo 诊断（设计 §6.3）走顶层 warnings（不拦截判定）。
+  *
+  * `--archive-gate --execute`（契约三：语义 = "已同步后移动"，非 `openspec archive` 语义等价物）：
+  * ①完整判定（含重跑，复用 --gate 单 change 路径；判定红 = 拒绝不移动）→ ②快照复验（受测快照 ==
+  * 当前受检树，重算组合键 v1 比对，防判定后编辑）→ ③sync 完整性校验（specs delta 已合入主 spec 或
+  * 显式 skip_specs；部分完成 = error:'sync-incomplete' 不移动——sync 是 agent 前置工作，这里只读校验）
+  * → ④移动阶段无半态：目标预检 / 同文件系统 rename / no-clobber / 日期前缀 `YYYY-MM-DD-<name>`
+  * （已带前缀不重复加，对齐 src/core/archive.ts 先例）/ 复验到移动间持 run lock / 失败回退（源目录完整）。
+  * 退出码 0 = 归档完成；EXEMPT 归档可继续，但 evidence/archive-record.json 必带豁免标记与授权引用。
+  */
+ import { execFileSync, spawn } from 'node:child_process';
+@@ -766,20 +767,21 @@ function preJudge(c, projectRoot, opts, cfg, diff) {
+     status: null,
+     reason: '',
+     diagnostics: [],
+     meta: null,
+     pending: false,
+     effective: null,
+     auth: null, // EXEMPT 的受信授权记录（归档记录授权引用）
+     touched: c.touched,
+     inputKeyHash: null, // ⑤ 快照绑定的组合键 v1（--archive-gate 快照复验比对基准）
+     boundBundle: null,
++    typos: [], // 元数据近似键诊断（设计 §6.3：warning 不拦截，发布进 warnings 通道）
+   };
+ 
+   if (c.kind === 'deleted-clean') {
+     out.status = 'NOT_APPLICABLE';
+     out.reason = 'deleted-clean: change removed with no leftovers';
+     return out;
+   }
+   if (c.kind === 'deleted-incomplete') {
+     out.status = 'FAIL';
+     out.reason = 'incomplete-deletion: generated leftovers remain after the change was deleted';
+@@ -788,20 +790,21 @@ function preJudge(c, projectRoot, opts, cfg, diff) {
+ 
+   let meta;
+   try {
+     meta = parseChangeMetadata(dir);
+   } catch (e) {
+     out.status = 'FAIL';
+     out.reason = `invalid-metadata: ${e.message}`;
+     return out;
+   }
+   out.meta = meta;
++  out.typos = meta.typos;
+ 
+   // 元数据编辑规则：新建 change 自带 schema/元数据合法；修改既有 change 的
+   // schema/豁免字段 = 须授权记录，未授权 = FAIL（在执法范围判定之前，防脱管）。
+   const baseMetaText = gitShow(projectRoot, diff.base, `openspec/changes/${c.name}/.openspec.yaml`);
+   if (baseMetaText !== null) {
+     const baseVals = extractMetaScalars(baseMetaText);
+     const edited = PROTECTED_META_KEYS.some((k) => String(baseVals[k] ?? '') !== String(meta.values[k] ?? ''));
+     if (edited) {
+       const auth = checkAuthorization(cfg.allowlist, c.name, dir, c.touched);
+       if (!auth.ok) {
+@@ -1129,27 +1132,30 @@ async function judgeAll(opts) {
+     finishJudge(p, projectRoot, cfg, projectRun.fpHash ?? (await computeInputKeyV1(fpArgs)).hash, projectRun.policyVersion ?? null);
+   }
+ 
+   const changes = judged.map((p) => {
+     const entry = { name: p.name, status: p.status, reason: p.reason };
+     if (p.diagnostics.length > 0) entry.diagnostics = p.diagnostics;
+     return entry;
+   });
+ 
+   const aggregate = aggregateOf(projectRun, judged);
++  // 元数据近似键 typo 诊断（设计 §6.3：lint 报诊断，warning 不拦截判定）
++  const typoWarnings = judged.flatMap((p) =>
++    p.typos.map((k) => `metadata-typo: change "${p.name}" carries near-miss key "${k}" (did you mean the x-tdd-e2e.* namespace?)`));
+   return {
+     obj: {
+       aggregate,
+       projectRun: projectRunOut,
+       changes,
+       base: diff.base,
+-      warnings: diff.warnings,
++      warnings: [...diff.warnings, ...typoWarnings],
+     },
+     code: aggregate === 'FAIL' ? 1 : 0,
+     ctx: { projectRoot, cfg, diff, set, judged, projectRun, projectRunOut, fpArgs },
+   };
+ }
+ 
+ async function runLint(opts) {
+   const { obj, code } = await judgeAll(opts);
+   return emit(opts, obj, code);
+ }
+diff --git a/test/extensions/tdd-e2e-lint.test.ts b/test/extensions/tdd-e2e-lint.test.ts
+index 1e0a2c7..5660f09 100644
+--- a/test/extensions/tdd-e2e-lint.test.ts
++++ b/test/extensions/tdd-e2e-lint.test.ts
+@@ -717,10 +717,41 @@ it('非 --json 模式：人类可读摘要 + 相同退出码；缺 --gate / 坏
+   expect(human.stdout).toContain('AGGREGATE=PASS');
+ 
+   const noGate = runLint(['--project', proj]);
+   expect(noGate.code).toBe(2);
+   expect(noGate.json.error).toBe('invalid-args');
+ 
+   const badBase = runLint(['--gate', '--project', proj, '--base', 'no-such-ref']);
+   expect(badBase.code).toBe(2);
+   expect(badBase.json.error).toBe('invalid-args');
+ });
++
++// ---------- typo 诊断（设计 §6.3：warning 不拦截） ----------
++
++it('元数据近似键 → warnings 报 metadata-typo 诊断，不拦截判定（aggregate 不因此变）', async () => {
++  const proj = makeProject({ config: { command: GREEN_CMD } });
++  // c1：近似键（下划线分隔变体 + 裸 skip_reason）但 schema 合法、证据全绿 → 应 PASS + 诊断
++  addChange(proj, 'c1', {
++    meta: 'schema: tdd-driven\nx-tdd-e2e_skip: true\nskip_reason: upstream flake\n',
++  });
++  commitAll(proj, 'add c1');
++  expect(finalize(proj, 'c1').code).toBe(0);
++
++  const r = runLint(['--gate', '--change', 'c1', '--project', proj, '--base', 'HEAD~1']);
++  expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(0);
++  const j = r.json;
++  expect(j.aggregate).toBe('PASS');
++  expect(j.changes[0].status).toBe('PASS');
++  const typos = (j.warnings as string[]).filter((w) => w.startsWith('metadata-typo:'));
++  expect(typos.some((w) => w.includes('"x-tdd-e2e_skip"')), '近似键 x-tdd-e2e_skip 应被点名').toBe(true);
++  expect(typos.some((w) => w.includes('"skip_reason"')), '裸 skip_reason 应被点名').toBe(true);
++  expect(typos.some((w) => w.includes('c1')), '诊断应可定位到 change').toBe(true);
++
++  // 对照：无近似键的绿 change 不产生 typo 诊断
++  const clean = makeProject({ config: { command: GREEN_CMD } });
++  addChange(clean, 'c1');
++  commitAll(clean, 'add c1');
++  expect(finalize(clean, 'c1').code).toBe(0);
++  const r2 = runLint(['--gate', '--change', 'c1', '--project', clean, '--base', 'HEAD~1']);
++  expect(r2.code).toBe(0);
++  expect((r2.json.warnings as string[]).filter((w) => w.startsWith('metadata-typo:'))).toEqual([]);
++});
