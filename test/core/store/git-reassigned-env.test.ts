@@ -1,9 +1,10 @@
-import { promises as fs } from 'node:fs';
+import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { assertGitCommitIdentity } from '../../../src/core/store/git.js';
+import { cleanupTempPath } from '../../helpers/temp-cleanup.js';
 
 /**
  * Node 24.23.0–24.x and 26.11.0–26.13.x build a child's default environment
@@ -22,18 +23,24 @@ import { assertGitCommitIdentity } from '../../../src/core/store/git.js';
 describe('store git helpers under a reassigned process.env', () => {
   let tempDir: string;
   let originalEnv: NodeJS.ProcessEnv;
+  let originalCwd: string;
   let emptyConfig: string;
 
   beforeEach(async () => {
-    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openspec-git-env-'));
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-git-env-'));
     emptyConfig = path.join(tempDir, 'gitconfig-empty');
-    await fs.writeFile(emptyConfig, '');
+    fs.writeFileSync(emptyConfig, '');
     originalEnv = process.env;
+    originalCwd = process.cwd();
   });
 
   afterEach(() => {
     process.env = originalEnv;
-    return fs.rm(tempDir, { recursive: true, force: true });
+    // Leave the directory before deleting it: Windows refuses to remove the
+    // process's own working directory (EBUSY), and the probe runs with cwd
+    // inside tempDir on purpose.
+    process.chdir(originalCwd);
+    cleanupTempPath(tempDir);
   });
 
   it('sees the commit identity that only a reassigned process.env carries', async () => {
