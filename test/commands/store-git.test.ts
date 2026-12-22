@@ -152,6 +152,18 @@ describe('store git lifecycle', { timeout: REAL_GIT_TEST_TIMEOUT_MS }, () => {
       .trim();
     expect(committed).toBe('Initialize OpenSpec store interactive-context');
     expect(process.exitCode).toBeUndefined();
+    // TEMP-DIAG2 (todo: remove): after the run, does a git child inherit the identity env?
+    {
+      const { execFileSync } = await import('node:child_process');
+      const sh = (cmd) => { try { return execFileSync('sh', ['-c', cmd], { encoding: 'utf8', cwd: process.cwd() }).trim(); } catch (e) { return 'FAILED: ' + (e.stderr || e.message).trim().slice(0, 200); } };
+      process.stderr.write(
+        `[TEMP-DIAG2] node=${process.version} pid=${process.pid} cwd=${process.cwd()}\n` +
+        `  env GIT_* keys=${JSON.stringify(Object.keys(process.env).filter((k) => k.startsWith('GIT_')))}\n` +
+        `  child sees: ${sh('echo "A=$GIT_AUTHOR_NAME C=$GIT_COMMITTER_EMAIL CFG=$GIT_CONFIG_GLOBAL"')}\n` +
+        `  git var here: ${sh('git var GIT_COMMITTER_IDENT')}\n` +
+        `  nearest-existing-dir probe (store root absent): ${sh('cd "$(dirname "$PWD/interactive-context")" && git var GIT_COMMITTER_IDENT')}` + '\n'
+      );
+    }
   });
 
   it('commits the full store shape when initializing Git on an existing root', async () => {
