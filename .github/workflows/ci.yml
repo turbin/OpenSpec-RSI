@@ -140,7 +140,6 @@ jobs:
       - name: Run tests
         env:
           VITEST_MAX_WORKERS: ${{ matrix.vitest_workers }}
-          OPENSPEC_TEMP_DIAG: '1' # TEMP-DIAG3 (todo: remove)
         run: pnpm test
 
       - name: Upload test coverage

@@ -107,19 +107,6 @@ export async function assertGitCommitIdentity(probeCwd: string): Promise<void> {
     try {
       await execFileAsync('git', ['var', identVar], { cwd: probeCwd });
     } catch (error) {
-      // TEMP-DIAG3 (todo: remove)
-      if (process.env.OPENSPEC_TEMP_DIAG === '1') {
-        const e: any = error;
-        process.stderr.write(
-          `[TEMP-DIAG3] node=${process.version} pid=${process.pid} cwd=${probeCwd} var=${identVar}\n` +
-            `  code=${e?.code} status=${e?.status} signal=${e?.signal} killed=${e?.killed}\n` +
-            `  stderr=${JSON.stringify(String(e?.stderr ?? '').slice(0, 400))}\n` +
-            `  stdout=${JSON.stringify(String(e?.stdout ?? '').slice(0, 200))}\n` +
-            `  message=${JSON.stringify(String(e?.message ?? '').slice(0, 300))}\n` +
-            `  env GIT_* keys=${JSON.stringify(Object.keys(process.env).filter((k) => k.startsWith('GIT_')))}\n` +
-            `  GIT_AUTHOR_NAME=${JSON.stringify(process.env.GIT_AUTHOR_NAME)} GIT_CONFIG_GLOBAL=${JSON.stringify(process.env.GIT_CONFIG_GLOBAL)}\n`
-        );
-      }
       if (isSpawnNotFoundError(error)) {
         throw new StoreError(
           'Git is not available, so setup cannot create the initial store commit.',
