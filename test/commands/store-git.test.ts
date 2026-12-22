@@ -137,6 +137,12 @@ describe('store git lifecycle', { timeout: REAL_GIT_TEST_TIMEOUT_MS }, () => {
       default: true,
     });
     expect(consoleLogSpy).toHaveBeenCalledWith('  Git: initialized');
+    // TEMP-DIAG (todo: remove): surface what handleFailure wrote to stderr.
+    if (!consoleLogSpy.mock.calls.some((c) => c[0] === 'Share this store by committing and pushing it like any Git repo.')) {
+      throw new Error(
+        `[TEMP-DIAG] exitCode=${String(process.exitCode)} stderr=${JSON.stringify(consoleErrorSpy?.mock.calls ?? [])} log=${JSON.stringify(consoleLogSpy.mock.calls.map((c) => c[0]))}`
+      );
+    }
     expect(consoleLogSpy).toHaveBeenCalledWith(
       'Share this store by committing and pushing it like any Git repo.'
     );
