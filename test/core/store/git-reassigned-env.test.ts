@@ -66,12 +66,30 @@ describe('store git helpers under a reassigned process.env', () => {
     // Stripping the variables must reach the child too: an explicit `env`
     // that merely merged the OS block would leak the host runner's identity
     // and turn a real "no identity" into a false pass.
-    const { GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME, GIT_COMMITTER_EMAIL, ...rest } =
-      process.env;
+    //
+    // Build a minimal env rather than deleting known identity keys: git also
+    // auto-detects identity from `EMAIL`, from the hostname and user name, and
+    // from any config the host exports (macOS runner images ship a system
+    // gitconfig), so the only portable way to say "no identity" is to give
+    // git nothing but what it needs to run.
+    const { PATH, Path, HOME, USERPROFILE, SystemRoot, SYSTEMROOT, TEMP, TMP, TMPDIR } = process.env;
     process.env = {
-      ...rest,
+      ...(PATH ? { PATH } : {}),
+      ...(Path ? { Path } : {}),
+      ...(HOME ? { HOME } : {}),
+      ...(USERPROFILE ? { USERPROFILE } : {}),
+      ...(SystemRoot ? { SystemRoot } : {}),
+      ...(SYSTEMROOT ? { SYSTEMROOT } : {}),
+      ...(TEMP ? { TEMP } : {}),
+      ...(TMP ? { TMP } : {}),
+      ...(TMPDIR ? { TMPDIR } : {}),
+      HOME: HOME ?? USERPROFILE ?? tempDir,
+      USERPROFILE: USERPROFILE ?? HOME ?? tempDir,
+      XDG_CONFIG_HOME: path.join(tempDir, 'xdg-config'),
       GIT_CONFIG_GLOBAL: emptyConfig,
       GIT_CONFIG_SYSTEM: emptyConfig,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_TERMINAL_PROMPT: '0',
     };
     process.chdir(tempDir);
 
