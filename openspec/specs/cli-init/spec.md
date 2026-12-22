@@ -214,53 +214,6 @@ The command SHALL generate Agent Skills for selected AI tools.
 - **AND** the getting-started hint SHALL name `/openspec-propose` rather than a workflow
 - **AND** under commands-only delivery, where no Devin skills are written, both the workflow bodies and the hint SHALL fall back to `/opsx-<id>`
 
-### Requirement: Slash Command Generation
-
-The command SHALL generate opsx slash commands only for selected tools that have a registered command adapter, while keeping adapterless tools valid for skill generation.
-
-#### Scenario: Generating slash commands for a tool with a registered adapter
-
-- **WHEN** a tool with a registered command adapter is selected during initialization
-- **THEN** create 9 slash command files using the tool's command adapter:
-  - `/opsx:explore`
-  - `/opsx:new`
-  - `/opsx:continue`
-  - `/opsx:apply`
-  - `/opsx:ff`
-  - `/opsx:verify`
-  - `/opsx:sync`
-  - `/opsx:archive`
-  - `/opsx:bulk-archive`
-- **AND** use tool-specific path conventions (e.g., `.claude/commands/opsx/` for Claude)
-- **AND** include tool-specific frontmatter format
-
-#### Scenario: Selected tool has no command adapter
-
-- **GIVEN** a selected tool has `skillsDir` configured but no registered command adapter
-- **WHEN** initialization includes command generation
-- **THEN** skill generation for that tool SHALL still remain valid
-- **AND** command-file generation SHALL be skipped for that tool
-- **AND** the command output SHALL include `Commands skipped for: <tool-id> (no adapter)`
-
-#### Scenario: Kimi Code skips command-file generation
-
-- **WHEN** the user selects Kimi Code during initialization
-- **THEN** OpenSpec SHALL treat it as a supported tool with `skillsDir: '.kimi-code'`
-- **AND** command-file generation SHALL be skipped because no Kimi adapter is registered
-
-#### Scenario: Grok Build skips command-file generation
-
-- **WHEN** the user selects Grok Build during initialization
-- **THEN** OpenSpec SHALL treat it as a supported tool with `skillsDir: '.grok'`
-- **AND** command-file generation SHALL be skipped because no Grok adapter is registered
-
-#### Scenario: Generating workflows for Devin Desktop
-
-- **WHEN** the user selects Devin Desktop during initialization
-- **THEN** create one workflow file per profile workflow at `.devin/workflows/opsx-<id>.md`
-- **AND** include frontmatter with `name`, `description`, `category`, and `tags`
-- **AND** rewrite `/opsx:<id>` references in the body to `/opsx-<id>`, the name Devin registers for a workflow file
-
 ### Requirement: Config File Generation
 
 The command SHALL create an OpenSpec config file with schema settings.
@@ -449,6 +402,43 @@ Init SHALL install skills from the running CLI’s GitHub release tag with the p
 
 - **WHEN** a user requests a tool that only supports the project scope
 - **THEN** init SHALL use project scope by default and explain the limitation for an explicit global request
+
+### Requirement: Init writes one shared copy of the skills
+
+Init SHALL write each selected workflow's skill once, to `.agents/skills/`, with wording that names other workflows by skill name rather than by any tool's command syntax.
+
+#### Scenario: Several tools selected
+
+- **WHEN** a user runs `openspec init --tools claude,cursor,codex`
+- **THEN** `.agents/skills/openspec-propose/SKILL.md` SHALL be the only real copy of that skill
+- **AND** `.claude/skills/openspec-propose` SHALL link to it
+- **AND** nothing SHALL be written to `.cursor/skills/`
+
+#### Scenario: Union of workflows
+
+- **WHEN** tools with different delivery needs are selected
+- **THEN** the shared copy SHALL hold every workflow any selected tool needs as a skill
+
+### Requirement: Init installs skills only
+
+Init SHALL generate no command files for any tool, whatever the `delivery` setting, and its summary and getting-started hints SHALL name skills, never `/opsx:` commands. Command files a re-run finds are handled as update handles them: generated ones removed, edited ones kept and listed.
+
+#### Scenario: Any delivery setting
+
+- **GIVEN** the global `delivery` setting is `both`, `skills` or `commands`
+- **WHEN** the user runs `openspec init --tools claude,cursor`
+- **THEN** skills SHALL be installed and no command file SHALL be written
+- **AND** the hint SHALL read `/openspec-propose`
+
+### Requirement: Init refuses retired tools
+
+Init SHALL reject a retired tool id in `--tools` with a message that names why it is retired and the tool to use instead, before writing anything.
+
+#### Scenario: Amazon Q requested
+
+- **WHEN** the user runs `openspec init --tools amazon-q`
+- **THEN** init SHALL fail with "Amazon Q Developer is no longer supported" and "Use --tools kiro instead"
+- **AND** no file SHALL be written
 
 ## Why
 

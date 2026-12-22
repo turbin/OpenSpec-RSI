@@ -52,118 +52,6 @@ The update command SHALL always update the core OpenSpec files and display an AS
 - **THEN** replace `openspec/AGENTS.md` with the latest template
 - **AND** if a root-level stub exists, refresh it so it still directs contributors to `@/openspec/AGENTS.md`
 
-### Requirement: Slash Command Updates
-
-The update command SHALL refresh existing slash command files for configured adapter-backed tools without creating new ones outside the active profile, keep legacy command cleanup safe, treat Codex custom prompts as legacy artifacts that are cleaned up rather than refreshed, and ensure the OpenCode archive command accepts change ID arguments.
-
-#### Scenario: Updating slash commands for Antigravity
-- **WHEN** `.agent/workflows/` contains `openspec-proposal.md`, `openspec-apply.md`, and `openspec-archive.md`
-- **THEN** refresh the OpenSpec-managed portion of each file so the workflow copy matches other tools while preserving the existing single-field `description` frontmatter
-- **AND** skip creating any missing legacy workflow files during update, mirroring the behavior for other IDEs' legacy command files
-
-#### Scenario: Updating slash commands for Claude Code
-- **WHEN** `.claude/commands/openspec/` contains `proposal.md`, `apply.md`, and `archive.md`
-- **THEN** refresh each file using shared templates
-- **AND** ensure templates include instructions for the relevant workflow stage
-
-#### Scenario: Updating slash commands for CodeBuddy Code
-- **WHEN** `.codebuddy/commands/openspec/` contains `proposal.md`, `apply.md`, and `archive.md`
-- **THEN** refresh each file using the shared CodeBuddy templates that include YAML frontmatter for the `description` and `argument-hint` fields
-- **AND** use square bracket format for `argument-hint` parameters (e.g., `[change-id]`)
-- **AND** preserve any user customizations outside the OpenSpec managed markers
-
-#### Scenario: Updating slash commands for Cline
-- **WHEN** `.clinerules/workflows/` contains `openspec-proposal.md`, `openspec-apply.md`, and `openspec-archive.md`
-- **THEN** refresh each file using shared templates
-- **AND** include Cline-specific Markdown heading frontmatter
-- **AND** ensure templates include instructions for the relevant workflow stage
-
-#### Scenario: Updating slash commands for Continue
-- **WHEN** `.continue/prompts/` contains `openspec-proposal.prompt`, `openspec-apply.prompt`, and `openspec-archive.prompt`
-- **THEN** refresh each file using shared templates
-- **AND** ensure templates include instructions for the relevant workflow stage
-
-#### Scenario: Updating slash commands for Crush
-- **WHEN** `.crush/commands/` contains `openspec/proposal.md`, `openspec/apply.md`, and `openspec/archive.md`
-- **THEN** refresh each file using shared templates
-- **AND** include Crush-specific frontmatter with OpenSpec category and tags
-- **AND** ensure templates include instructions for the relevant workflow stage
-
-#### Scenario: Updating slash commands for Cursor
-- **WHEN** `.cursor/commands/` contains `openspec-proposal.md`, `openspec-apply.md`, and `openspec-archive.md`
-- **THEN** refresh each file using shared templates
-- **AND** ensure templates include instructions for the relevant workflow stage
-
-#### Scenario: Updating slash commands for Factory Droid
-- **WHEN** `.factory/commands/` contains `openspec-proposal.md`, `openspec-apply.md`, and `openspec-archive.md`
-- **THEN** refresh each file using the shared Factory templates that include YAML frontmatter for the `description` and `argument-hint` fields
-- **AND** ensure the template body retains the `$ARGUMENTS` placeholder so user input keeps flowing into droid
-- **AND** update only the content inside the OpenSpec managed markers, leaving any unmanaged notes untouched
-- **AND** skip creating missing files during update
-
-#### Scenario: Updating slash commands for OpenCode
-- **WHEN** `.opencode/commands/` contains OpenSpec-managed `opsx-*.md` command files for the configured profile (for example `opsx-propose.md`, `opsx-apply.md`, and `opsx-archive.md`)
-- **THEN** refresh each file using shared templates
-- **AND** transform command references to hyphen form (for example `/opsx-propose`), as for every tool whose command files are named `opsx-<id>`
-- **AND** ensure templates include instructions for the relevant workflow stage
-- **AND** ensure the archive command includes `$ARGUMENTS` placeholder in frontmatter for accepting change ID arguments
-
-#### Scenario: Legacy OpenCode command path cleanup
-- **WHEN** a project still has command files under the legacy singular path `.opencode/command/` (for example `opsx-*.md` or `openspec-*.md`)
-- **THEN** `openspec init` or legacy cleanup SHALL remove those files and generate replacements under `.opencode/commands/`
-- **AND** `openspec update` SHALL NOT refresh files that remain only under `.opencode/command/`
-
-#### Scenario: Updating slash commands for Windsurf
-- **WHEN** the legacy Windsurf location `.windsurf/workflows/`, now Devin's, contains `openspec-proposal.md`, `openspec-apply.md`, and `openspec-archive.md`
-- **THEN** do not refresh those files in place, since they are legacy workflow files handled by legacy cleanup
-- **AND** treat other OpenSpec-managed content under `.windsurf/` as belonging to Devin Desktop, moving it to `.devin/` under the consent rules in the ai-tool-paths requirement "Migrating OpenSpec content out of a renamed tool's former directory" and refreshing it there
-- **AND** do not create missing legacy `openspec-*` workflow files
-
-#### Scenario: Updating workflows for Devin Desktop
-- **WHEN** Devin Desktop is a configured tool (OpenSpec skills or workflow files exist under `.devin/`)
-- **THEN** write `.devin/workflows/opsx-<id>.md` for each workflow in the active profile, from shared templates, creating any that are missing and overwriting the rest
-- **AND** this creation is the active-profile exception to the existing-file-only rules above (see Tool-Agnostic Updates), not a Devin-only behavior
-- **AND** emit frontmatter with `name`, `description`, `category`, and `tags`
-- **AND** transform command references to hyphen form (for example `/opsx-propose`), the name Devin registers for a workflow file
-- **AND** refresh `.devin/skills/openspec-*/SKILL.md` with `/openspec-*` skill references, the one invocation both Devin agents accept
-
-#### Scenario: Updating slash commands for Kilo Code
-- **WHEN** Kilo Code is configured and the delivery setting includes commands
-- **THEN** write `.kilo/command/opsx-<id>.md` for each workflow in the active profile, from shared templates wrapped in OpenSpec markers, creating any that are missing and overwriting the rest
-- **AND** ensure templates include instructions for the relevant workflow stage
-- **AND** this is the active-profile exception described under Tool-Agnostic Updates
-
-#### Scenario: Updating slash commands for Codex
-- **GIVEN** the global Codex prompt directory contains OpenSpec-managed Codex prompt files
-- **WHEN** a user runs `openspec update`
-- **THEN** the command SHALL NOT refresh Codex prompt files
-- **AND** it SHALL treat those files as legacy cleanup candidates
-- **AND** it SHALL preserve unmanaged files by deleting only exact allowlisted OpenSpec-owned filenames under the resolved global Codex prompt directory after replacement skills exist
-
-#### Scenario: Updating slash commands for GitHub Copilot
-- **WHEN** `.github/prompts/` contains `openspec-proposal.prompt.md`, `openspec-apply.prompt.md`, and `openspec-archive.prompt.md`
-- **THEN** refresh each file using shared templates while preserving the YAML frontmatter
-- **AND** update only the OpenSpec-managed block between markers
-- **AND** ensure templates include instructions for the relevant workflow stage
-
-#### Scenario: Updating slash commands for Gemini CLI
-- **WHEN** `.gemini/commands/openspec/` contains `proposal.toml`, `apply.toml`, and `archive.toml`
-- **THEN** refresh the body of each file using the shared proposal/apply/archive templates
-- **AND** replace only the content between `<!-- OPENSPEC:START -->` and `<!-- OPENSPEC:END -->` markers inside the `prompt = """` block so the TOML framing (`description`, `prompt`) stays intact
-- **AND** skip creating any missing `.toml` files during update; only pre-existing Gemini commands are refreshed
-
-#### Scenario: Updating slash commands for iFlow CLI
-- **WHEN** `.iflow/commands/` contains `openspec-proposal.md`, `openspec-apply.md`, and `openspec-archive.md`
-- **THEN** refresh each file using shared templates
-- **AND** preserve the YAML frontmatter with `name`, `id`, `category`, and `description` fields
-- **AND** update only the OpenSpec-managed block between markers
-- **AND** ensure templates include instructions for the relevant workflow stage
-
-#### Scenario: Missing slash command file
-- **WHEN** a tool lacks a slash command file
-- **THEN** do not create a new file during update
-- **AND** this applies to command files outside the active profile; active-profile workflow files of a configured tool are the exception described under Tool-Agnostic Updates
-
 ### Requirement: Archive Command Argument Support
 The archive slash command template SHALL support optional change ID arguments for tools that support `$ARGUMENTS` placeholder.
 
@@ -315,3 +203,101 @@ Update SHALL install the selected workflows, replace changes to built-in skills 
 
 - **WHEN** init or update visits a project
 - **THEN** the CLI SHALL remember its path locally without listing other repositories for migration
+
+### Requirement: Update moves per-tool skill copies into the shared folder
+
+Update SHALL treat each tool's own `<skillsDir>/skills/openspec-*` folders from earlier releases as a former location of its skills.
+
+#### Scenario: Untouched copy
+
+- **GIVEN** `.cursor/skills/openspec-propose/SKILL.md` is unchanged output of an earlier release
+- **WHEN** the user runs `openspec update`
+- **THEN** the shared copy SHALL be written to `.agents/skills/openspec-propose/`
+- **AND** the `.cursor` copy SHALL be removed
+
+#### Scenario: Linked tool
+
+- **GIVEN** `.claude/skills/openspec-propose/` is unchanged output of an earlier release
+- **WHEN** the user runs `openspec update`
+- **THEN** it SHALL be replaced by a link to the shared copy
+
+#### Scenario: Edited copy
+
+- **GIVEN** a user edited `.kiro/skills/openspec-explore/SKILL.md`
+- **WHEN** the user runs `openspec update`
+- **THEN** the file SHALL be kept and reported
+- **AND** no link SHALL be made in its place
+
+#### Scenario: Commands handled apart from the move
+
+- **WHEN** update moves a tool's skills
+- **THEN** this move SHALL NOT touch the tool's command files, which the skills-only requirement covers
+
+### Requirement: Update installs skills only and removes generated command files
+
+Update SHALL generate no command files for any tool, whatever the `delivery` setting. For every tool with a command adapter, it SHALL remove the command files OpenSpec generated (equal to this version's output or to a released version's) and SHALL keep and list any other file at those paths.
+
+#### Scenario: Generated command files from 1.x
+
+- **GIVEN** a project holds command files a 1.x release generated, unedited
+- **WHEN** the user runs `openspec update`
+- **THEN** those files SHALL be removed and the output SHALL say how many
+- **AND** folders left empty by the removal SHALL be removed, never above the project
+
+#### Scenario: Edited command file
+
+- **GIVEN** a command file differs from what OpenSpec generated
+- **WHEN** update runs
+- **THEN** the file SHALL be kept byte for byte and listed as likely edited
+
+#### Scenario: Commands-only 1.x project
+
+- **GIVEN** a tool has command files and no skills
+- **WHEN** update runs
+- **THEN** the tool SHALL be treated as set up but not current
+- **AND** update SHALL install its skills and remove its generated command files
+
+#### Scenario: Delivery set to commands
+
+- **GIVEN** the global `delivery` setting is `commands`
+- **WHEN** update runs
+- **THEN** it SHALL behave as for any other setting: skills installed, no command files written
+
+### Requirement: Update keeps what the user edited
+
+Update SHALL remove a file only when it equals what OpenSpec wrote (this version or a released one), and SHALL keep and list anything else.
+
+#### Scenario: Edited skill the profile drops
+
+- **GIVEN** `.agents/skills/openspec-onboard/SKILL.md` was edited by the user
+- **AND** the profile no longer includes `onboard`
+- **WHEN** the user runs `openspec update`
+- **THEN** the file SHALL be kept unchanged
+- **AND** `.agents/skills/.openspec-target` SHALL record `keep openspec-onboard`
+- **AND** a second `openspec update` SHALL report everything up to date
+
+#### Scenario: Edited global Codex prompt
+
+- **GIVEN** `~/.codex/prompts/opsx-apply.md` differs from every released version
+- **WHEN** the user runs `openspec update --force`
+- **THEN** that prompt SHALL be kept
+- **AND** prompts equal to released output SHALL be removed
+
+#### Scenario: Link the user made
+
+- **GIVEN** `.claude/skills` is a link to `.agents/skills`, or `.agents/skills/openspec-explore` is a link outside the project
+- **WHEN** the user runs `openspec update`
+- **THEN** nothing SHALL be written or deleted through the link
+- **AND** a second `openspec update` SHALL report everything up to date
+
+### Requirement: Update cleans up after retired tools
+
+Update SHALL remove the files earlier releases generated for a retired tool (Amazon Q Developer: its prompts and skill copies in `.amazonq/`), SHALL keep and list any of those files the user edited, SHALL leave the user's other files in that folder alone, and SHALL say the tool is no longer supported and name its successor. A retired tool SHALL NOT be set up or listed as configured.
+
+#### Scenario: Amazon Q project
+
+- **GIVEN** a project holds Amazon Q prompts and skills a 1.x release wrote, one prompt edited
+- **WHEN** the user runs `openspec update`
+- **THEN** the untouched prompts and skills SHALL be removed and the edited prompt kept byte for byte and listed
+- **AND** the output SHALL say Amazon Q Developer is no longer supported and point to `openspec init --tools kiro`
+- **AND** a second update SHALL change nothing

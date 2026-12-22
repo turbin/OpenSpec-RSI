@@ -263,8 +263,8 @@ The `artifact-experimental-setup` command SHALL accept a `--tool <tool-id>` flag
 #### Scenario: Specify tool via flag
 
 - **WHEN** user runs `openspec artifact-experimental-setup --tool cursor`
-- **THEN** skill files are generated in `.cursor/skills/`
-- **AND** command files are generated using Cursor's frontmatter format
+- **THEN** skill files are generated in the shared `.agents/skills/` folder
+- **AND** no command files are generated
 
 #### Scenario: Missing tool flag
 
@@ -287,11 +287,11 @@ The `artifact-experimental-setup` command SHALL accept a `--tool <tool-id>` flag
 
 - **WHEN** user specifies a tool that has `skillsDir` but no command adapter registered
 - **THEN** skill files are generated successfully
-- **AND** command generation is skipped with informational message
+- **AND** no message about commands is shown, since no tool gets command files
 
 ### Requirement: Output messaging
 
-The `openspec init` command SHALL display clear output about what was generated.
+The `openspec init` command SHALL display clear output about what was generated and what it removed.
 
 #### Scenario: Show target tool in output
 
@@ -300,15 +300,19 @@ The `openspec init` command SHALL display clear output about what was generated.
 
 #### Scenario: Show generated paths
 
-- **WHEN** initialization generates skills or commands
-- **THEN** output summarizes their counts and destination directories
-- **AND** only reports the types enabled by the selected profile and delivery mode
+- **WHEN** initialization generates skills
+- **THEN** output summarizes their count and destination folders, naming each tool folder that links to the shared copy
+
+#### Scenario: Show removed command files
+
+- **WHEN** initialization removes command files an earlier version generated
+- **THEN** output includes `Removed: <n> command file(s) (OpenSpec 2.0 installs skills only)`
+- **AND** any command file it kept because it differs from what OpenSpec generated is listed
 
 #### Scenario: Show skipped commands message
 
-- **WHEN** initialization skips command generation due to a missing adapter
-- **THEN** output includes message: "Commands skipped for: <tools> (no adapter)"
-- **AND** `<tools>` lists the skipped tool IDs separated by commas
+- **WHEN** initialization runs for any tool, with or without a command adapter
+- **THEN** output includes no "Commands skipped" message, since no tool gets command files
 
 ### Requirement: Status JSON provides planning context
 The status command SHALL provide machine-readable planning context for changes.

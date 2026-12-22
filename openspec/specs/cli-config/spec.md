@@ -2,7 +2,9 @@
 
 ## Purpose
 Provide a user-friendly CLI interface for viewing and modifying global OpenSpec configuration settings without manually editing JSON files.
+
 ## Requirements
+
 ### Requirement: Command Structure
 
 The config command SHALL provide subcommands for all configuration operations.
@@ -262,3 +264,18 @@ The config command SHALL reserve the `--scope` flag for future extensibility.
 - **WHEN** user executes `openspec config --scope project <subcommand>`
 - **THEN** display error message: "Project-local config is not yet implemented"
 - **AND** exit with code 1
+
+### Requirement: Delivery setting is retired
+
+The `delivery` key SHALL stay valid in the global config so older configs and scripts keep working, but SHALL NOT change what `init` or `update` install. Its default SHALL be `skills`.
+
+#### Scenario: Setting delivery
+
+- **WHEN** the user runs `openspec config set delivery commands`
+- **THEN** the value SHALL be saved and the command SHALL exit 0
+- **AND** it SHALL print that delivery no longer changes anything and OpenSpec 2.0 installs skills only
+
+#### Scenario: Profile picker
+
+- **WHEN** the user runs `openspec config profile` interactively
+- **THEN** the picker SHALL offer only workflows (or keeping the current settings), with no delivery question
