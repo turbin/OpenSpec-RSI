@@ -62,37 +62,31 @@ describe('store git helpers under a reassigned process.env', () => {
     await expect(assertGitCommitIdentity(tempDir)).resolves.toBeUndefined();
   });
 
-  it('still refuses when the reassigned process.env carries no identity', async () => {
-    // Stripping the variables must reach the child too: an explicit `env`
-    // that merely merged the OS block would leak the host runner's identity
-    // and turn a real "no identity" into a false pass.
-    //
-    // Build a minimal env rather than deleting known identity keys: git also
-    // auto-detects identity from `EMAIL`, from the hostname and user name, and
-    // from any config the host exports (macOS runner images ship a system
-    // gitconfig), so the only portable way to say "no identity" is to give
-    // git nothing but what it needs to run.
-    const { PATH, Path, HOME, USERPROFILE, SystemRoot, SYSTEMROOT, TEMP, TMP, TMPDIR } = process.env;
+  it('still refuses when the reassigned process.env says there is no identity', async () => {
+    // "No identity" must be a portable declaration, not a host accident.
+    // git synthesises `user@hostname` on its own whenever the hostname
+    // resolves to a FQDN (ident.c: add_domainname), so an env that merely
+    // omits the GIT_* variables still yields a valid identity on macOS
+    // runners, and only fails on Linux because the hostname ends in
+    // ".(none)". `user.useConfigOnly` turns auto-detection off — the same
+    // lever test/cli-e2e/store-lifecycle.test.ts pulls — and empty GIT_*
+    // values override anything a surrounding config might still provide.
+    fs.writeFileSync(emptyConfig, '[user]\n\tuseConfigOnly = true\n');
     process.env = {
-      ...(PATH ? { PATH } : {}),
-      ...(Path ? { Path } : {}),
-      ...(HOME ? { HOME } : {}),
-      ...(USERPROFILE ? { USERPROFILE } : {}),
-      ...(SystemRoot ? { SystemRoot } : {}),
-      ...(SYSTEMROOT ? { SYSTEMROOT } : {}),
-      ...(TEMP ? { TEMP } : {}),
-      ...(TMP ? { TMP } : {}),
-      ...(TMPDIR ? { TMPDIR } : {}),
-      HOME: HOME ?? USERPROFILE ?? tempDir,
-      USERPROFILE: USERPROFILE ?? HOME ?? tempDir,
-      XDG_CONFIG_HOME: path.join(tempDir, 'xdg-config'),
+      ...process.env,
       GIT_CONFIG_GLOBAL: emptyConfig,
       GIT_CONFIG_SYSTEM: emptyConfig,
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_TERMINAL_PROMPT: '0',
+      GIT_AUTHOR_NAME: '',
+      GIT_AUTHOR_EMAIL: '',
+      GIT_COMMITTER_NAME: '',
+      GIT_COMMITTER_EMAIL: '',
     };
     process.chdir(tempDir);
 
+    // A child that received the OS environment block instead of this
+    // reassigned `process.env` would see the host's identity (or synthesise
+    // one) and resolve, turning the refusal this test protects into a
+    // false pass.
     await expect(assertGitCommitIdentity(tempDir)).rejects.toThrow(
       /No usable Git commit identity|Git is not available/
     );
