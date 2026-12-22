@@ -295,7 +295,9 @@ async function findContainingGitRepositoryRoot(storeRoot: string): Promise<strin
     const { stdout } = await execFileAsync(
       'git',
       ['-C', nearestParent, 'rev-parse', '--show-toplevel'],
-      GIT_EXEC_OPTIONS
+      // Explicit: an omitted env falls back to the OS environment block on
+      // Node 24.23+ (nodejs/node#67954); see git.ts for the full account.
+      { ...GIT_EXEC_OPTIONS, env: process.env }
     );
     return gitRootContainsStore(stdout.trim());
   } catch {

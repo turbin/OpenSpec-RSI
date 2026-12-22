@@ -117,7 +117,14 @@ function spawnEditor(editor: string, filePath: string): ChildProcess {
     throw new Error('the value is blank');
   }
   const [program, ...args] = words;
-  return loadSpawn()(program, [...args, filePath], { stdio: 'inherit', shell: false });
+  // Explicit env: an omitted one falls back to the OS environment block on
+  // Node 24.23+ (nodejs/node#67954), so a host that reassigned process.env
+  // would lose EDITOR/VISUAL-related variables (and anything else it set).
+  return loadSpawn()(program, [...args, filePath], {
+    stdio: 'inherit',
+    shell: false,
+    env: process.env,
+  });
 }
 
 /** Runs the editor on `filePath` and resolves once it has closed or failed to start. */
