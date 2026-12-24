@@ -1,0 +1,69 @@
+# Decisions
+
+> 由 `harness.mjs decisions index` 生成，请勿手改。正文见各文件；本索引只做时间线 + 摘要 + 关键词。
+> 收录范围：跨 change 的工程决策、被否决的备选方案。change 内部决策留在其 design.md。
+
+## Timeline
+
+| date | id | status | change | title | keywords |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | [brief-from-instructions-json](brief-from-instructions-json.md) | accepted | harness-foundation | 简报由 instructions apply --json 生成，不解析 Markdown 猜任务 | `brief` `instructions` `tasks-md` `scenarios` `relevance` |
+| 2026-12-24 | [decisions-dir-fixed](decisions-dir-fixed.md) | accepted | harness-foundation | .harness/decisions/ 固定在代码仓根，不可配置 | `decisions` `layout` `repo-root` `config` |
+| 2026-12-24 | [decisions-index-summary-only](decisions-index-summary-only.md) | accepted | harness-foundation | decisions/INDEX.md 只放时间线、一行摘要和关键词 | `decisions` `index` `search` `summary` |
+| 2026-12-24 | [decisions-scope](decisions-scope.md) | accepted | harness-foundation | decisions/ 只收跨 change 的工程决策和被否决的备选方案 | `decisions` `scope` `design-md` `rejected-alternatives` |
+| 2026-12-24 | [dual-progress-files](dual-progress-files.md) | accepted | harness-foundation | progress.json 是机读权威，progress.md 是人读投影 | `progress` `ledger` `projection` `sdd-compatible` `atomic` |
+| 2026-12-24 | [extension-package-route](extension-package-route.md) | accepted | harness-foundation | harness 以可安装扩展包交付，不改 src/core 与官方模板 | `extension` `install` `boundary` `dogfood` |
+| 2026-12-24 | [grill-me-self-contained](grill-me-self-contained.md) | accepted | harness-foundation | grill-me 自带 status→instructions 循环，不改动 propose | `grill-me` `propose` `template` `instructions` `boundary` |
+| 2026-12-24 | [harness-anchored-at-repo-root](harness-anchored-at-repo-root.md) | accepted | harness-foundation | .harness/ 锚定代码仓根，不跟 OpenSpec store 走 | `anchor` `repo-root` `worktree` `store` `openspec-root` |
+| 2026-12-24 | [host-agnostic-protocol](host-agnostic-protocol.md) | accepted | harness-foundation | 协议与宿主无关，宿主能力在运行时探测 | `protocol` `capability-detection` `host` `opencode` |
+| 2026-12-24 | [project-level-superpowers-pin](project-level-superpowers-pin.md) | accepted | harness-foundation | superpowers 项目级安装并在 opencode.json 里锁定版本 | `superpowers` `opencode-json` `plugin` `version-pin` `install` |
+| 2026-12-24 | [quality-over-speed](quality-over-speed.md) | accepted | harness-foundation | 多 agent 编排以质量与上下文隔离为先，不以并行吞吐为先 | `multi-agent` `orchestration` `serial` `quality` |
+| 2026-12-24 | [recovery-trusts-git](recovery-trusts-git.md) | accepted | harness-foundation | 恢复以 git 为准，不信记忆 | `recovery` `recover` `git` `interrupt` `dirty-tree` |
+| 2026-12-24 | [repo-skills-marked-internal](repo-skills-marked-internal.md) | accepted | harness-foundation | .agents/skills 下的仓内 skill 必须标 metadata.internal: true | `skills` `agents-skills` `internal` `publish` `skills-cli` |
+| 2026-12-24 | [reuse-superpowers-mechanisms](reuse-superpowers-mechanisms.md) | accepted | harness-foundation | superpowers 已有的机制直接复用，不重写 | `superpowers` `sdd` `dedupe` `review` `fix-loop` |
+| 2026-12-24 | [runtime-gitignored](runtime-gitignored.md) | accepted | harness-foundation | .harness 运行态 git-ignore，稳定资产入 git | `gitignore` `runtime` `fingerprint` `decisions` `progress` |
+| 2026-12-24 | [task-state-machine](task-state-machine.md) | accepted | harness-foundation | 任务状态机：done 只能经 needs_review 到达，base 在首次派发时记录 | `state-machine` `transitions` `base` `attempts` `needs-confirm` |
+| 2026-12-24 | [tasks-pool-and-change-checklists](tasks-pool-and-change-checklists.md) | accepted | harness-foundation | 待办池在 .harness/tasks，change 清单留在 tasks.md，派发简报进 .harness/runs | `tasks` `tasks-md` `runs` `layout` `migration` |
+| 2026-12-24 | [rejected-degraded-fallback](rejected-degraded-fallback.md) | rejected | harness-foundation | 否决：superpowers 缺失时降级运行 | `superpowers` `fallback` `degraded` `doctor` `quality` |
+| 2026-12-24 | [rejected-modify-core](rejected-modify-core.md) | rejected | harness-foundation | 否决：直接改 src/core 和官方 openspec-* 模板 | `core` `templates` `boundary` `upstream` |
+| 2026-12-24 | [rejected-parallel-default](rejected-parallel-default.md) | rejected | harness-foundation | 否决：默认并行派发多个实现者 | `parallel` `throughput` `worktree` `merge` `quality` |
+| 2026-12-24 | [rejected-single-json-progress](rejected-single-json-progress.md) | rejected | harness-foundation | 否决：只保留 progress.json，不做人读投影 | `progress` `markdown` `projection` `sdd` |
+| 2026-12-24 | [rejected-step-checkboxes-in-tasks-md](rejected-step-checkboxes-in-tasks-md.md) | rejected | harness-foundation | 否决：在 tasks.md 里写 Step 级复选框 | `tasks-md` `checkbox` `step` `progress-count` `openspec` |
+| 2026-12-24 | [rejected-superpowers-v6-1-1](rejected-superpowers-v6-1-1.md) | rejected | harness-foundation | 否决：按指示锁定 superpowers v6.1.1 | `superpowers` `version-pin` `v6.1.1` `v7.1.0` `load-error` |
+| 2026-12-24 | [rejected-task-brief-reuse](rejected-task-brief-reuse.md) | rejected | harness-foundation | 否决：复用 superpowers 的 task-brief 脚本生成简报 | `task-brief` `brief` `tasks-md` `checkbox` `sdd` |
+
+## Summaries
+
+- **brief-from-instructions-json** (accepted, 2026-12-24) — 派发简报由 `harness.mjs brief <id>` 读 `openspec instructions apply --change X --json` 生成：任务原文、它必须满足的 spec 场景、约束它的 design 片段、全局约束。
+- **decisions-dir-fixed** (accepted, 2026-12-24) — `.harness/decisions/` 的位置固定为 `<代码仓根>/.harness/decisions/`，`config.json` 不能改它（改了 `loadConfig` 直接报 `config-invalid`）。
+- **decisions-index-summary-only** (accepted, 2026-12-24) — `decisions/INDEX.md` 只有三块：时间线表（date / id / status / change / title / keywords）、每文件一行摘要、「怎么找」指引。不放决策正文。
+- **decisions-scope** (accepted, 2026-12-24) — `.harness/decisions/` 只收两类：① 跨 change 生效的工程决策；② 被否决的备选方案及其理由。单个 change 内部的决策留在它的 `design.md`。
+- **dual-progress-files** (accepted, 2026-12-24) — 进展是双文件：`.harness/progress.json`（机读权威，原子写，只由脚本写）+ `.harness/progress.md`（人读投影，由 JSON 生成）。
+- **extension-package-route** (accepted, 2026-12-24) — harness 作为纯扩展包（`extensions/harness/` + `install.mjs`）交付，并在本仓 dogfood；不修改 `src/core/`，不修改任何 `openspec-*` 官方模板。
+- **grill-me-self-contained** (accepted, 2026-12-24) — `grill-me` 是独立 skill：自己走 `openspec status --json` → `openspec instructions <artifact> --json` → 写入 `resolvedOutputPath` 的循环；`openspec-propose` skill 与 CLI 的 propose 命令一行不改。
+- **harness-anchored-at-repo-root** (accepted, 2026-12-24) — `.harness/` 永远在代码工程仓根（`git rev-parse --show-toplevel`，在 worktree 里就是该 worktree 的根）。定位 `openspec/` 用 CLI 返回的 `root.path` / `planningHome`，定位 `.harness/` 一律用代码仓根或显式 `--project`。
+- **host-agnostic-protocol** (accepted, 2026-12-24) — harness 的协议（账本、简报、恢复、状态机）不绑定任何 agent 宿主；需要宿主能力的地方（派发子 agent、模型选择）在运行时探测。
+- **project-level-superpowers-pin** (accepted, 2026-12-24) — superpowers 必须安装且必须集成，没有降级回退；安装方式是项目级 `opencode.json` 的 `plugins` 数组，带版本锁定；不做全局安装。
+- **quality-over-speed** (accepted, 2026-12-24) — 多 agent 的收益来自「新鲜上下文 + 独立审查」，不是来自并行提速；所以默认串行，一次只跑一个实现者。
+- **recovery-trusts-git** (accepted, 2026-12-24) — 中断后 `harness.mjs recover` 校验账本：commit SHA 必须存在、`base..head` 必须在当前分支上、`tasks.md` 的勾选必须与账本一致。账本与 git 不符时以 git 为准修正账本。
+- **repo-skills-marked-internal** (accepted, 2026-12-24) — 本仓 \`.agents/skills/<name>/\` 下的每个 skill 都必须在 frontmatter 里声明 \`metadata:\n  internal: true\`。\`grill-me\` 和 \`harness-apply\` 的源文件（\`extensions/harness/skills/\`）同样带这个标记，installer 原样复制。
+- **reuse-superpowers-mechanisms** (accepted, 2026-12-24) — superpowers（SDD）已经提供实现者/审查者提示模板、review-package、fix loop、final review、模型选择——harness 一律复用，不另写一套。
+- **runtime-gitignored** (accepted, 2026-12-24) — `.harness/` 里运行态（`progress.json`、`progress.md`、`runs/`、`.lock/`）git-ignore；稳定资产（`decisions/`、`tasks/`、`proposals/`、安装后的脚本）入 git。git 跟踪的符号链接不用。
+- **task-state-machine** (accepted, 2026-12-24) — 任务状态：`pending → in_progress → needs_review → done`；`in_progress → done` 被禁止。旁路状态 `blocked`（外部依赖卡住）和 `needs_confirm`（恢复时发现未提交改动，等人工裁决）。
+- **tasks-pool-and-change-checklists** (accepted, 2026-12-24) — 三层任务各归其位：待办池在 `.harness/tasks/`，change 的实施清单在 `openspec/changes/<name>/tasks.md`，每次派发的简报在 `.harness/runs/`。三者的生命周期和读者都不同，不要混。
+- **rejected-degraded-fallback** (rejected, 2026-12-24) — superpowers 不可用时，harness 退回到「没有 SDD 质量循环」的简化模式继续跑。
+- **rejected-modify-core** (rejected, 2026-12-24) — 把 harness 的能力直接做进 CLI core 和官方 skill 模板。
+- **rejected-parallel-default** (rejected, 2026-12-24) — 为了吞吐，默认同时派发多个实现者。
+- **rejected-single-json-progress** (rejected, 2026-12-24) — 进展只存 `progress.json`，需要时人自己去读 JSON。
+- **rejected-step-checkboxes-in-tasks-md** (rejected, 2026-12-24) — 在 `openspec/changes/<name>/tasks.md` 的任务下面嵌套 `- [ ]` 步骤，用来跟踪更细的进度。
+- **rejected-superpowers-v6-1-1** (rejected, 2026-12-24) — 按原始指示把 superpowers 锁在 `#v6.1.1`。
+- **rejected-task-brief-reuse** (rejected, 2026-12-24) — 直接用 superpowers v7.1.0 的 `scripts/task-brief` 生成派发简报，不自己写转换器。
+
+## How to search
+
+按目的选目录：
+- 想知道「为什么这样设计 / 为什么不用 X」→ 本目录，按 keywords 列 grep，例如 `grep -l "ledger" .harness/decisions/*.md`
+- 想知道「某个 change 做了什么」→ `openspec/changes/<name>/`（proposal / design / tasks）或 `openspec/changes/archive/`
+- 想知道「系统当前应满足的行为」→ `openspec/specs/<capability>/spec.md`
+- 想知道「一个 run 的派发细节 / 审查包」→ `.harness/runs/<run-id>/`（本机运行态，不随 git）
+- 想知道「进行到哪了」→ `.harness/progress.md`（由 progress.json 投影）
