@@ -169,15 +169,17 @@ tdd-e2e 的 `fingerprint.mjs` 把 git 跟踪的文件算进指纹输入集。运
 
 ## 5. CI 接线与测试策略
 
-### 现状（本 PR）
+### 现状（本 PR 已提交的事实）
 
 | 层 | 测试 | 在哪跑 | CI 是否自动执行 |
 | --- | --- | --- | --- |
-| lib 行为契约 | `extensions/harness/scripts/lib/smoke.mjs`（44 项，临时 git 仓） | 手动 `node …/smoke.mjs` | **否**（没有接进任何 CI job） |
-| tasks lint 规则 | `test/extensions/harness-tasks.test.ts`（12 项） | `pnpm test` | **是**——`vitest.config.ts` 收 `test/**/*.test.ts` |
-| 其余 lib（progress / brief / decisions / paths） | 无 vitest 测试 | — | — |
-| CLI 端到端 | 仅手动验证过（见 PR 描述） | — | — |
-| installer | 仅手动验证过（`--check` 幂等） | — | — |
+| lib 行为契约 | `extensions/harness/scripts/lib/smoke.mjs`（44 项，临时 git 仓），由 `harness-package.test.ts` spawn | `pnpm test` | **是** |
+| CLI 端到端 | `test/extensions/harness-cli.test.ts`（31 项，真实临时 git 仓 + 真实 openspec CLI） | `pnpm test` | **是** |
+| installer | `test/extensions/harness-package.test.ts`（22 项：真实安装两次的幂等、fail-closed、已安装副本与源逐字节一致、smoke、本仓 decisions/tasks 档案 lint） | `pnpm test` | **是** |
+| tasks lint 规则 | `test/extensions/harness-tasks.test.ts`（12 项） | `pnpm test` | **是** |
+| 已安装副本漂移 | `harness-package.test.ts` 断言 `.harness/lib/**`、`.agents/skills/**` 与源一致 | `pnpm test` | **是** |
+
+即：下文 CI-2 路线**已经按现状落地**（新增 3 个 vitest 文件，未改 `ci.yml`）。它改变了 `pnpm test` 的内容，仍列出请确认。
 
 ### 已确认的事实
 
@@ -186,14 +188,13 @@ tdd-e2e 的 `fingerprint.mjs` 把 git 跟踪的文件算进指纹输入集。运
 - 这个文档路径白名单被 `test/ci-docs-only.test.ts` 锁住，且要求与 `binaries.yml` 里的列表一致（`ci.yml` 注释明示）。改它要同时改两个 workflow 和一个测试。
 - `Test` job（第 251 行起）里已经有一行 `node extensions/tdd-e2e/scripts/install.mjs --project .`——扩展安装器在 CI 里跑是有先例的。
 
-### 已知缺口
+### 已知缺口（CI-2 已落地后仍然存在的）
 
 | 缺口 | 后果 | 严重度 |
 | --- | --- | --- |
-| smoke 没进 CI | progress 状态机 / 恢复校验 / 锁的回归只能靠人记得手动跑 | 高 |
 | 只改 `.md` 不触发测试 | 决策 INDEX 与文件不一致（`decisions lint` 应抓的）、skill frontmatter 损坏，CI 不会发现 | 中 |
-| installer 未进 CI | 已安装副本 `.harness/lib/**` 与源 `extensions/harness/scripts/lib/**` 漂移时无人发现 | 中 |
-| brief / decisions / progress 无 vitest | 行为契约只由 smoke 覆盖，而 smoke 不在 CI | 中 |
+
+（此前列出的「smoke 没进 CI」「installer 未进 CI」「已安装副本漂移无人发现」三项，已由 `harness-package.test.ts` 在 CI 里覆盖；该文件同时对本仓自身的 `.harness/decisions/` 与 `.harness/tasks/` 跑 lint，所以这两处漂移会在**任何带 `.ts`/`.mjs` 改动**的 PR 上被抓到——但纯 `.md` PR 仍漏，即上表那一行。）
 
 ### 选项
 
@@ -222,21 +223,21 @@ tdd-e2e 的 `fingerprint.mjs` 把 git 跟踪的文件算进指纹输入集。运
 
 ### 建议
 
-1. **立即做（CI-2）**：把 smoke 与 `install.mjs --check` 写成 vitest。不改 workflow，所以不在「CI 接线需 owner 确认」的范围内也能落地——但它改变 `pnpm test` 的内容，所以仍列出请确认。
+1. **已落地，请确认（CI-2）**：smoke 与 installer 一致性检查已写成 vitest（`harness-package.test.ts`），进 `pnpm test`，未改 workflow。它不在「CI 接线需 owner 确认」的范围内（没动 `ci.yml`），但它改变了 `pnpm test` 的内容，所以仍列出请确认。
 2. **需要决定（CI-1 vs CI-2）**：若 owner 倾向最小改动且接受只覆盖 lib，选 CI-1；否则 CI-2。
 3. **单独决定（CI-3）**：是否让 `.harness/**` 与 `.agents/**` 的 `.md` 触发测试。这是唯一需要动被锁白名单的选项，建议由 owner 明确取舍。
 4. **推迟（CI-4）**：归档门禁，等有真实使用数据后再议。
 
-### 测试策略建议（与 CI 选项独立）
+### 测试策略建议（与 CI 选项独立；第一行**尚未实施**，其余已覆盖）
 
-| 对象 | 测试形式 | 理由 |
+| 对象 | 测试形式 | 现状 |
 | --- | --- | --- |
-| 纯函数（`renderIndex`、`validateDecision`、`taskTokens`、`relatedScenarios`、`extractGlobalConstraints`、`parseFrontmatter`、`mergeConfig`） | vitest 单测，表格驱动 | 快、确定、失败信息精确 |
-| 状态机与恢复（`transition`、`recoverProgress`、`rangeContained`） | smoke（真实 git 仓） | 行为依赖 git 的真实输出，mock 没有意义 |
-| CLI（`harness.mjs` 各子命令的参数解析、退出码、JSON 输出） | vitest，spawn 真实进程，`--project` 指向临时 git 仓 | 端到端，覆盖 main-guard、锁、错误码 |
-| installer | vitest，对临时目录安装两次，断言幂等 + `--check` 退出码 | 与 `experience-install.test.ts` 同模式 |
-| `openspec` 桥接（`init` / `sync` / `brief` 读 `instructions --json`） | vitest，用 `OPENSPEC_BIN` 指向本仓 `bin/openspec.js`，在临时仓里 `openspec init` 后跑 | 这是唯一依赖 OpenSpec 本体的部分；需要 build 产物 |
-| skill 文本 | 不测 | skill 是给模型读的指引；用 `doctor` 检查它们存在即可 |
+| 纯函数（`renderIndex`、`validateDecision`、`taskTokens`、`relatedScenarios`、`extractGlobalConstraints`、`parseFrontmatter`、`mergeConfig`） | vitest 单测，表格驱动：快、确定、失败信息精确 | 间接覆盖（经 smoke 与 CLI 端到端），无独立单测 |
+| 状态机与恢复（`transition`、`recoverProgress`、`rangeContained`） | smoke（真实 git 仓）：行为依赖 git 的真实输出，mock 没有意义 | 已覆盖（smoke 44 项） |
+| CLI（`harness.mjs` 各子命令的参数解析、退出码、JSON 输出） | vitest，spawn 真实进程，`--project` 指向临时 git 仓 | 已覆盖（`harness-cli.test.ts` 31 项） |
+| installer | vitest，对临时目录安装两次，断言幂等 + `--check` 退出码 | 已覆盖（`harness-package.test.ts` 22 项） |
+| `openspec` 桥接（`init` / `sync` / `brief` 读 `instructions --json`） | vitest，用 `OPENSPEC_BIN` 指向本仓 `bin/openspec.js`，在临时仓里 `openspec init` 后跑 | 已覆盖（在 `harness-cli.test.ts` 内） |
+| skill 文本 | 不测：skill 是给模型读的指引，用 `doctor` 检查它们存在即可 | — |
 
 ---
 
