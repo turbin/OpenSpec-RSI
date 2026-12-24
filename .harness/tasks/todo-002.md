@@ -1,7 +1,7 @@
 ---
 id: todo-002
 title: 试跑 tdd-e2e 并评估 agent 修复 loop
-status: 已完成
+status: done
 summary: v1 落地后验证门禁，记录真实 change 是否需要人工唤起 agent 继续修复
 ---
 
