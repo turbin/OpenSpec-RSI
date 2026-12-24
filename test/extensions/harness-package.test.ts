@@ -50,8 +50,10 @@ describe('harness installer', () => {
     const before = runInstall(root, ['--check']);
     expect(before.status).toBe(1);
     expect(before.stdout).toContain('check: 需要安装/更新');
+    // installer 用 path.relative 输出平台原生分隔符（Windows 是反斜杠），比较前归一成 /
+    const plan = before.stdout.replace(/\\/g, '/');
     for (const f of ['.harness/harness.mjs', '.harness/lib/progress.mjs', '.agents/skills/grill-me', '.agents/skills/harness-apply', 'opencode.json']) {
-      expect(before.stdout, `计划里应有 ${f}`).toContain(f);
+      expect(plan, `计划里应有 ${f}`).toContain(f);
     }
     // --check 不得写任何文件
     expect(fs.existsSync(path.join(root, '.harness'))).toBe(false);
@@ -193,7 +195,7 @@ describe('harness installed copy matches source (dogfood)', () => {
   // 本仓自身的稳定资产：规则本身在临时仓里测过了（harness-tasks.test.ts / smoke），
   // 这里守的是「这个仓的档案有没有漂移」。注意两个 lint 的返回形状不同：
   // lintDecisions → string[]（violations），lintTasks → { violations, open }。
-  it('本仓 .harness/decisions 过 lint（frontmatter 合法、INDEX 与文件逐字节一致）', async () => {
+  it('本仓 .harness/decisions 过 lint（frontmatter 合法、INDEX 与重算结果一致）', async () => {
     const { lintDecisions } = await import(path.join(scriptsDir, 'lib', 'decisions.mjs'));
     const violations = lintDecisions(repoRoot);
     expect(violations, `node .harness/harness.mjs decisions index 重新生成 INDEX；violations:\n${violations.join('\n')}`).toEqual([]);

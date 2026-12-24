@@ -30,7 +30,8 @@ const codeOf = (fn) => {
   }
 };
 
-sh('git init -q && git commit -q --allow-empty -m init');
+// 显式给临时仓定 ident：CI 的 linux/windows runner 没有可自动探测的 git 身份，裸 commit 会 exit 128。
+sh('git init -q && git config user.name harness-smoke && git config user.email harness-smoke@example.invalid && git commit -q --allow-empty -m init');
 const c0 = P.headSha(root);
 
 let p = P.newProgress({ root, change: 'demo', runId: P.newRunId() });
