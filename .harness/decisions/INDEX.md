@@ -7,6 +7,20 @@
 
 | date | id | status | change | title | keywords |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-25 | [archive-gate-deferred](archive-gate-deferred.md) | accepted | harness-foundation | 归档门禁（CI-4）推迟：等 harness 跑过 2–3 个真实 change 后以 opt-in 再议 | `ci` `archive-gate` `tdd-e2e` `opt-in` `ledger` |
+| 2026-12-25 | [ci-docs-md-trigger-tests](ci-docs-md-trigger-tests.md) | accepted | harness-foundation | .harness/** 与 .agents/** 的 .md 改动也触发 CI 测试（改被锁白名单） | `ci` `docs-only` `whitelist` `markdown` `harness` |
+| 2026-12-25 | [ci-harness-vitest-route](ci-harness-vitest-route.md) | accepted | harness-foundation | harness CI 走 CI-2：smoke/installer 一致性进 vitest（pnpm test），不改 workflow | `ci` `vitest` `pnpm-test` `smoke` `installer` |
+| 2026-12-25 | [config-json-deferred](config-json-deferred.md) | accepted | harness-foundation | .harness/config.json 暂不入 git，第一次需要覆盖默认值时再加 | `config` `config-json` `defaults` `load-config` |
+| 2026-12-25 | [decisions-search-single-term](decisions-search-single-term.md) | accepted | harness-foundation | decisions search 暂不加强为多词 AND（<100 条不过早优化） | `decisions` `search` `keywords` `grep` `optimization` |
+| 2026-12-25 | [directory-map-lives-in-agents-md](directory-map-lives-in-agents-md.md) | accepted | harness-foundation | 「按目的选目录」完整表只放 AGENTS.md，各 INDEX 头部只放一行指向 | `agreements` `directory` `index` `search` `single-source` |
+| 2026-12-25 | [doctor-git-check-ignore](doctor-git-check-ignore.md) | accepted | harness-foundation | doctor 增加 git check-ignore 双向检查（实施随 CI 后续 PR） | `doctor` `git` `check-ignore` `gitignore` `ci` |
+| 2026-12-25 | [experience-library-stays-in-openspec](experience-library-stays-in-openspec.md) | accepted | harness-foundation | 经验库不迁移，保持 openspec/experience/；harness 只加检索入口 | `experience` `openspec` `storage` `migration` `experience-loop` |
+| 2026-12-25 | [grill-me-searches-experience](grill-me-searches-experience.md) | accepted | harness-foundation | grill-me 提问前先检索经验库，把相关教训作为问题素材 | `grill-me` `experience` `questions` `retrieval` `lessons` |
+| 2026-12-25 | [proposal-resolution-archive](proposal-resolution-archive.md) | accepted | harness-foundation | 已拍板的提案保留原文：frontmatter 标 status 并回链 decision | `proposals` `resolution` `status` `archive` `decisions` |
+| 2026-12-25 | [todo-queue-history-doc-frozen](todo-queue-history-doc-frozen.md) | accepted | harness-foundation | docs/superpowers/plans/2026-11-20-todo-queue.md 保留不改（历史文档） | `docs` `todo-queue` `history` `plans` `migration` |
+| 2026-12-25 | [rejected-ci-smoke-in-lint-job](rejected-ci-smoke-in-lint-job.md) | rejected | harness-foundation | 否决：CI-1——把 smoke 接进现有 Lint & Type Check job | `ci` `smoke` `lint-job` `workflow` `vitest` |
+| 2026-12-25 | [rejected-delete-proposal-after-resolution](rejected-delete-proposal-after-resolution.md) | rejected | harness-foundation | 否决：拍板后删除提案文件，只留 decision | `proposals` `resolution` `delete` `archive` |
+| 2026-12-25 | [rejected-migrate-experience-to-harness](rejected-migrate-experience-to-harness.md) | rejected | harness-foundation | 否决：把经验库迁到 .harness/experience/（含双写/软链变体） | `experience` `harness` `migration` `symlink` `experience-loop` |
 | 2026-12-24 | [brief-from-instructions-json](brief-from-instructions-json.md) | accepted | harness-foundation | 简报由 instructions apply --json 生成，不解析 Markdown 猜任务 | `brief` `instructions` `tasks-md` `scenarios` `relevance` |
 | 2026-12-24 | [decisions-dir-fixed](decisions-dir-fixed.md) | accepted | harness-foundation | .harness/decisions/ 固定在代码仓根，不可配置 | `decisions` `layout` `repo-root` `config` |
 | 2026-12-24 | [decisions-index-summary-only](decisions-index-summary-only.md) | accepted | harness-foundation | decisions/INDEX.md 只放时间线、一行摘要和关键词 | `decisions` `index` `search` `summary` |
@@ -34,6 +48,20 @@
 
 ## Summaries
 
+- **archive-gate-deferred** (accepted, 2026-12-25) — tdd-e2e 归档门禁暂不接 harness：等 harness 跑过 2–3 个真实 change、状态机稳定后再议，届时以 opt-in 形式提供。
+- **ci-docs-md-trigger-tests** (accepted, 2026-12-25) — CI 的 `code` 过滤把 `.harness/**` 与 `.agents/**` 从文档排除里拿出来：这两个目录的 `.md` 改动也触发 `Test` job。
+- **ci-harness-vitest-route** (accepted, 2026-12-25) — harness 的 CI 路线选 CI-2：lib 冒烟与 installer 一致性检查写成 vitest（`test/extensions/harness-*.test.ts`），进 `pnpm test`；不新增 workflow 步骤。
+- **config-json-deferred** (accepted, 2026-12-25) — `.harness/config.json` 暂不提交：缺失时 `loadConfig` 返回默认值，而默认值对本仓够用（串行、`maxFixRounds: 3`）。
+- **decisions-search-single-term** (accepted, 2026-12-25) — `decisions search` 保持现在的单关键词子串匹配（大小写不敏感），不实现多词 AND。
+- **directory-map-lives-in-agents-md** (accepted, 2026-12-25) — 「按目的选目录」的完整表与检索步骤只在仓库根 `AGENTS.md` 维护；decisions / tasks / experience 三个 INDEX 头部各放一行指向它，不复制表格。
+- **doctor-git-check-ignore** (accepted, 2026-12-25) — `doctor` 增加一条检查：用 `git check-ignore` 双向确认——「该跟踪的没被 ignore、不该跟踪的被 ignore」。
+- **experience-library-stays-in-openspec** (accepted, 2026-12-25) — 经验库保持 `openspec/experience/` 不迁移；harness 只在自己的检索约定里指向它（3-b 已把检索加进 grill-me）。
+- **grill-me-searches-experience** (accepted, 2026-12-25) — `grill-me` 提问前先检索 `openspec/experience/`（INDEX / tags / grep），把相关教训纳入问题素材。
+- **proposal-resolution-archive** (accepted, 2026-12-25) — 已拍板的提案保留原文：加 `status: accepted|rejected` frontmatter，并在文首链到对应的 decision；不删除。
+- **todo-queue-history-doc-frozen** (accepted, 2026-12-25) — `docs/superpowers/plans/2026-11-20-todo-queue.md` 保留原样：它是 2026-11-20 的实施计划，描述当时的事实（旧 `issue/` 机制），不是现行约定。
+- **rejected-ci-smoke-in-lint-job** (rejected, 2026-12-25) — 把 `extensions/harness/scripts/lib/smoke.mjs` 作为一步加进 `ci.yml` 的 Lint & Type Check job（CI-1 路线）。
+- **rejected-delete-proposal-after-resolution** (rejected, 2026-12-25) — 提案一旦拍板就从 `.harness/proposals/` 删除，结论只保留在 `.harness/decisions/`。
+- **rejected-migrate-experience-to-harness** (rejected, 2026-12-25) — 把经验库从 `openspec/experience/` 迁到 `.harness/experience/`，或采用双写 / 软链过渡。
 - **brief-from-instructions-json** (accepted, 2026-12-24) — 派发简报由 `harness.mjs brief <id>` 读 `openspec instructions apply --change X --json` 生成：任务原文、它必须满足的 spec 场景、约束它的 design 片段、全局约束。
 - **decisions-dir-fixed** (accepted, 2026-12-24) — `.harness/decisions/` 的位置固定为 `<代码仓根>/.harness/decisions/`，`config.json` 不能改它（改了 `loadConfig` 直接报 `config-invalid`）。
 - **decisions-index-summary-only** (accepted, 2026-12-24) — `decisions/INDEX.md` 只有三块：时间线表（date / id / status / change / title / keywords）、每文件一行摘要、「怎么找」指引。不放决策正文。
@@ -61,9 +89,5 @@
 
 ## How to search
 
-按目的选目录：
-- 想知道「为什么这样设计 / 为什么不用 X」→ 本目录，按 keywords 列 grep，例如 `grep -l "ledger" .harness/decisions/*.md`
-- 想知道「某个 change 做了什么」→ `openspec/changes/<name>/`（proposal / design / tasks）或 `openspec/changes/archive/`
-- 想知道「系统当前应满足的行为」→ `openspec/specs/<capability>/spec.md`
-- 想知道「一个 run 的派发细节 / 审查包」→ `.harness/runs/<run-id>/`（本机运行态，不随 git）
-- 想知道「进行到哪了」→ `.harness/progress.md`（由 progress.json 投影）
+> 「按目的选目录」的完整表与检索步骤只放仓库根 `AGENTS.md`（按目的选目录一节），不在此复制（Round 4 4-b）。
+> 本目录内：按 keywords 列 grep，例如 `grep -l "ledger" .harness/decisions/*.md`。
