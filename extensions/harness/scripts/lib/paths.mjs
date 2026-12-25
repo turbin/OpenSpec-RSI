@@ -13,7 +13,7 @@ export const HARNESS_DIR = '.harness';
 export const DECISIONS_DIR = path.join(HARNESS_DIR, 'decisions');
 export const TASKS_DIR = path.join(HARNESS_DIR, 'tasks');
 export const CONFIG_FILE = path.join(HARNESS_DIR, 'config.json');
-// 未拍板的提案（Round 4）：不是决议，不进 decisions/。
+// 提案（Round 4）：不是决议，不进 decisions/；已拍板的加 status frontmatter 并回链 decision（1-a）。
 export const PROPOSALS_DIR = path.join(HARNESS_DIR, 'proposals');
 
 // 运行态：默认 git-ignore，本机断点恢复用。

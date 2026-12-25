@@ -183,6 +183,27 @@ check('decisions: tampered index flagged', D.lintDecisions(root).some((v) => v.i
 D.writeIndex(root);
 check('decisions: regenerated index clean', D.lintDecisions(root).length === 0);
 
+// proposals（Round 4 1-a）：必须有 status frontmatter；已拍板的必须回链到存在的 decision
+mkdirSync(path.join(root, PA.PROPOSALS_DIR), { recursive: true });
+writeFileSync(path.join(root, PA.PROPOSALS_DIR, 'no-status.md'), '正文无 frontmatter。\n');
+check('proposals: missing frontmatter flagged', D.lintProposals(root).some((v) => v.includes('no-status.md') && v.includes('frontmatter')));
+writeFileSync(path.join(root, PA.PROPOSALS_DIR, 'bad-status.md'), '---\nstatus: maybe\n---\n正文。\n');
+check('proposals: status outside proposed|accepted|rejected flagged', D.lintProposals(root).some((v) => v.includes('bad-status.md') && v.includes('status')));
+writeFileSync(path.join(root, PA.PROPOSALS_DIR, 'no-link.md'), '---\nstatus: accepted\n---\n正文无回链。\n');
+check('proposals: accepted without decision backlink flagged', D.lintProposals(root).some((v) => v.includes('no-link.md') && v.includes('回链')));
+writeFileSync(path.join(root, PA.PROPOSALS_DIR, 'link.md'), '---\nstatus: accepted\n---\n决定见 [acc](decisions/acc.md) 与 [ghost](decisions/ghost.md)。\n');
+check('proposals: backlink to missing decision flagged', D.lintProposals(root).some((v) => v.includes('link.md') && v.includes('ghost')));
+writeFileSync(path.join(root, PA.PROPOSALS_DIR, 'proposed.md'), '---\nstatus: proposed\n---\n未拍板，无需回链。\n');
+check('proposals: proposed status needs no backlink', !D.lintProposals(root).some((v) => v.includes('proposed.md')));
+check('decisions lint merges proposal violations', D.lintDecisions(root).some((v) => v.includes('proposals/')));
+rmSync(path.join(root, PA.PROPOSALS_DIR, 'no-status.md'), { force: true });
+rmSync(path.join(root, PA.PROPOSALS_DIR, 'bad-status.md'), { force: true });
+rmSync(path.join(root, PA.PROPOSALS_DIR, 'no-link.md'), { force: true });
+writeFileSync(path.join(root, PA.PROPOSALS_DIR, 'link.md'), '---\nstatus: accepted\n---\n决定见 [acc](decisions/acc.md)。\n');
+check('proposals: clean pool passes', D.lintProposals(root).length === 0);
+check('decisions: lint clean with proposals', D.lintDecisions(root).length === 0);
+rmSync(path.join(root, PA.PROPOSALS_DIR), { recursive: true, force: true });
+
 rmSync(root, { recursive: true, force: true });
 console.log(`smoke: ${ok} ok, ${bad} failed`);
 process.exit(bad ? 1 : 0);
