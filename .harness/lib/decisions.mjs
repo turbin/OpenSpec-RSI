@@ -181,7 +181,7 @@ export function writeIndex(root) {
   return { written: target, count: decisions.length };
 }
 
-/** lint：校验所有决策文件 + INDEX 是否与重算结果一致（换行归一：Windows autocrlf 会把检出文件变成 CRLF）。返回违规列表。 */
+/** lint：校验所有决策文件 + INDEX 是否与重算结果逐字一致。返回违规列表。 */
 export function lintDecisions(root) {
   const violations = [];
   let decisions;
@@ -199,7 +199,7 @@ export function lintDecisions(root) {
   const idx = indexPath(root);
   if (!existsSync(idx)) {
     violations.push(`decisions/${INDEX_FILE}: 缺索引，运行 node .harness/harness.mjs decisions index 生成`);
-  } else if (readFileSync(idx, 'utf8').replace(/\r\n/g, '\n') !== renderIndex(decisions)) {
+  } else if (readFileSync(idx, 'utf8') !== renderIndex(decisions)) {
     violations.push(`decisions/${INDEX_FILE}: 与决策文件不一致，运行 node .harness/harness.mjs decisions index 重新生成`);
   }
   return violations;
