@@ -53,6 +53,8 @@ jobs:
       # A file counts as code unless it matches one of these documentation
       # paths. Keep this list identical to the one in binaries.yml
       # (test/ci-docs-only.test.ts checks).
+      # 5-2（Round 4 提案 §5 / CI-3）：.harness/** 与 .agents/** 的 .md
+      # （决策 / skill / 提案）同样触发测试——末尾两条把这两个目录从文档排除里拿回来。
       - name: Check for changes outside documentation
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
@@ -67,6 +69,8 @@ jobs:
               - '!website/**'
               - '!assets/**'
               - '!*.md'
+              - '.harness/**'
+              - '.agents/**'
 
   test_matrix:
     name: Test (${{ matrix.label }})

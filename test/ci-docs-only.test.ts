@@ -33,6 +33,14 @@ describe('documentation-only CI', () => {
     expect(docsOnlyPatterns(binaries)).toEqual(docsOnlyPatterns(ci));
   });
 
+  // 5-2（Round 4 提案 §5 / CI-3）：决策 / skill / 提案的 .md 改动也要跑测试。
+  it('harness 决策与 skill 的 .md 同样触发测试（.harness/**、.agents/** 不在文档排除里）', () => {
+    for (const [name, patterns] of [['ci.yml', docsOnlyPatterns(ci)], ['binaries.yml', docsOnlyPatterns(binaries)]]) {
+      expect(patterns, `${name} 应把 .harness/** 从文档排除里拿回来`).toContain('.harness/**');
+      expect(patterns, `${name} 应把 .agents/** 从文档排除里拿回来`).toContain('.agents/**');
+    }
+  });
+
   it('runs every test that reads the documentation in the docs job', () => {
     const run: string = ci.jobs.docs.steps.find((s: any) => s.name === 'Run docs tests').run;
     const listed = run.split(/\s+/).filter((word) => word.endsWith('.test.ts'));
