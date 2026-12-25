@@ -481,6 +481,42 @@ describe('harness CLI', () => {
       expect(j.ok).toBe(true);
       expect(r.status).toBe(0);
       expect(j.checks.find((c) => c.name === 'superpowers')?.detail).toContain(`#${DEFAULT_SUPERPOWERS}`);
+      expect(j.checks.find((c) => c.name === 'gitignore')?.ok).toBe(true);
+    }, 60_000);
+
+    it('doctor：git check-ignore 双向检查（2-a）——core.excludesFile 忽略 opencode.json → gitignore FAIL', () => {
+      const root = makeRepo();
+      const inst = spawnSync(process.execPath, [path.join(repoRoot, 'extensions', 'harness', 'scripts', 'install.mjs'), '--project', root], { encoding: 'utf-8' });
+      expect(inst.status, `${inst.stdout}\n${inst.stderr}`).toBe(0);
+      harness(root, ['decisions', 'open']);
+      // 全局排除文件（不是仓内 .gitignore）：字符串匹配查不出，git check-ignore 查得出
+      const excludes = path.join(root, '.git-excludes');
+      fs.writeFileSync(excludes, 'opencode.json\n');
+      sh(root, 'git', ['config', 'core.excludesFile', excludes]);
+      const r = harness(root, ['doctor', '--json']);
+      const j = r.json as { ok: boolean; checks: { name: string; ok: boolean; detail: string }[] };
+      const gi = j.checks.find((c) => c.name === 'gitignore');
+      expect(gi?.ok).toBe(false);
+      expect(gi?.detail).toContain('opencode.json');
+      expect(j.ok).toBe(false);
+      expect(r.status).toBe(1);
+    }, 60_000);
+
+    it('doctor：运行态 .gitignore 规则缺失 → gitignore FAIL（stale-inputs 提醒）', () => {
+      const root = makeRepo();
+      const inst = spawnSync(process.execPath, [path.join(repoRoot, 'extensions', 'harness', 'scripts', 'install.mjs'), '--project', root], { encoding: 'utf-8' });
+      expect(inst.status, `${inst.stdout}\n${inst.stderr}`).toBe(0);
+      harness(root, ['decisions', 'open']);
+      // 把 installer 追加的运行态规则删掉，只剩用户原有规则
+      fs.writeFileSync(path.join(root, '.gitignore'), 'node_modules/\n');
+      const r = harness(root, ['doctor', '--json']);
+      const j = r.json as { ok: boolean; checks: { name: string; ok: boolean; detail: string }[] };
+      const gi = j.checks.find((c) => c.name === 'gitignore');
+      expect(gi?.ok).toBe(false);
+      expect(gi?.detail).toContain('.harness/runs/x/brief.md');
+      expect(gi?.detail).toContain('.harness/progress.json');
+      expect(j.ok).toBe(false);
+      expect(r.status).toBe(1);
     }, 60_000);
   });
 

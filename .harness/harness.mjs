@@ -127,6 +127,16 @@ function readIfExists(file) {
   return existsSync(file) ? readFileSync(file, 'utf8') : null;
 }
 
+/** 2-a：git check-ignore 探测（exit 0 = 被忽略；1 = 未忽略；其它 = null 未知，不参与判定）。 */
+function isGitIgnored(root, rel) {
+  try {
+    execFileSync('git', ['check-ignore', '-q', rel], { cwd: root, stdio: 'ignore' });
+    return true;
+  } catch (e) {
+    return e?.status === 1 ? false : null;
+  }
+}
+
 /** 全局约束：从 design.md 的「Global Constraints / 全局约束」节抽条目；没有就空。 */
 function extractGlobalConstraints(designMd) {
   if (!designMd) return [];
@@ -390,9 +400,30 @@ async function cmdDoctor(root) {
   for (const [name, dir] of [['decisions', DECISIONS_DIR], ['tasks', TASKS_DIR]]) {
     check(`dir-${name}`, existsSync(path.join(root, dir)), path.join(root, dir));
   }
-  const gi = readIfExists(path.join(root, '.gitignore')) ?? '';
-  const runtimeIgnored = ['.harness/progress.json', '.harness/progress.md', '.harness/runs/'].every((p) => gi.includes(p));
-  check('gitignore-runtime', runtimeIgnored, runtimeIgnored ? 'ok' : '运行态未全部 ignore（会进 e2e 指纹触发 stale-inputs）');
+  // 2-a：git check-ignore 双向检查——该跟踪的没被 ignore、不该跟踪的被 ignore。
+  // 用 git 而不是字符串匹配 .gitignore：全局 gitignore / core.excludesFile / .git/info/exclude 同样生效。
+  const stable = [
+    '.harness/harness.mjs',
+    '.harness/lib/brief.mjs',
+    '.harness/lib/decisions.mjs',
+    '.harness/lib/paths.mjs',
+    '.harness/lib/progress.mjs',
+    '.harness/lib/tasks.mjs',
+    '.harness/decisions/INDEX.md',
+    '.harness/tasks/INDEX.md',
+    '.agents/skills/grill-me/SKILL.md',
+    '.agents/skills/harness-apply/SKILL.md',
+    'opencode.json',
+  ];
+  const runtime = ['.harness/progress.json', '.harness/progress.md', '.harness/runs/x/brief.md', '.harness/.lock/'];
+  const ignoreViolations = [];
+  for (const p of stable) {
+    if (existsSync(path.join(root, p)) && isGitIgnored(root, p) === true) ignoreViolations.push(`${p} 被 git 忽略（应跟踪）`);
+  }
+  for (const p of runtime) {
+    if (isGitIgnored(root, p) === false) ignoreViolations.push(`${p} 未被 git 忽略（运行态应 ignore，否则进 e2e 指纹触发 stale-inputs）`);
+  }
+  check('gitignore', ignoreViolations.length === 0, ignoreViolations.length === 0 ? 'ok（git check-ignore 双向）' : ignoreViolations.join('；'));
   try {
     loadConfig(root);
     check('config', true, 'ok');
