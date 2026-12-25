@@ -270,7 +270,14 @@ async function cmdStatus(root) {
 async function cmdRecover(root, flags) {
   const progress = P.readProgress(root);
   if (!progress) return { findings: [], blocked: false, note: '无账本' };
-  const { findings, blocked } = P.recoverProgress(root, progress);
+  // Q17：tasks.md 勾选与账本一致性校验依赖 openspec CLI；CLI 不可用时跳过该检查（git 校验仍是权威）。
+  let applyState = null;
+  try {
+    applyState = openspecJson(['instructions', 'apply', '--change', progress.change, '--json'], root);
+  } catch {
+    applyState = null;
+  }
+  const { findings, blocked } = P.recoverProgress(root, progress, { applyState });
   if (findings.length > 0 || flags.apply) P.saveProgress(root, progress);
   return { findings, blocked, tasks: progress.tasks.map((t) => ({ id: t.id, status: t.status })) };
 }

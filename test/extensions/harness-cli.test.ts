@@ -290,7 +290,7 @@ describe('harness CLI', () => {
   });
 
   describe('recover：干净工作树上 done 的任务保持 done', () => {
-    it('区间仍在分支上 → 无 finding', () => {
+    it('区间仍在分支上且 tasks.md 已勾选 → 无 finding', () => {
       const root = makeRepo();
       seedChange(root, 'demo-change', ['only task']);
       commitAll(root, 'change');
@@ -299,9 +299,36 @@ describe('harness CLI', () => {
       const head = commitAll(root, 'task done');
       harness(root, ['task', 'review', '1']);
       harness(root, ['task', 'complete', '1', '--head', head]);
+      // complete 不代勾 tasks.md（单一写者是编排器），补勾后再 recover
+      const tm = path.join(root, 'openspec', 'changes', 'demo-change', 'tasks.md');
+      fs.writeFileSync(tm, fs.readFileSync(tm, 'utf-8').replace('- [ ] 1.', '- [x] 1.'));
       const r = harness(root, ['recover', '--json']);
       expect((r.json as { findings: unknown[] }).findings).toEqual([]);
       expect((r.json as { blocked: boolean }).blocked).toBe(false);
+    }, 60_000);
+
+    it('recover：账本 done 但 tasks.md 未勾选 → done-unchecked（信息性，不改状态不阻断）', () => {
+      const root = makeRepo();
+      seedChange(root, 'demo-change', ['only task']);
+      commitAll(root, 'change');
+      harness(root, ['init', '--change', 'demo-change']);
+      harness(root, ['task', 'start', '1']);
+      const head = commitAll(root, 'task done');
+      harness(root, ['task', 'review', '1']);
+      harness(root, ['task', 'complete', '1', '--head', head]);
+
+      const r = harness(root, ['recover', '--json']);
+      expect(r.status, r.stderr).toBe(0);
+      const j = r.json as { findings: { task: number; kind: string }[]; blocked: boolean };
+      expect(j.findings.some((f) => f.kind === 'done-unchecked' && f.task === 1)).toBe(true);
+      expect(j.blocked).toBe(false);
+      expect((harness(root, ['status', '--json']).json as { tasks: { status: string }[] }).tasks[0].status).toBe('done');
+
+      // 补勾后再 recover → 无 finding
+      const tm = path.join(root, 'openspec', 'changes', 'demo-change', 'tasks.md');
+      fs.writeFileSync(tm, fs.readFileSync(tm, 'utf-8').replace('- [ ] 1.', '- [x] 1.'));
+      const r2 = harness(root, ['recover', '--json']);
+      expect((r2.json as { findings: unknown[] }).findings).toEqual([]);
     }, 60_000);
   });
 
