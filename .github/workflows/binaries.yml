@@ -31,6 +31,7 @@ env:
 jobs:
   # A pull request that changes documentation only skips the binaries.
   # Keep this list identical to the one in ci.yml (test/ci-docs-only.test.ts checks).
+  # 5-2（Round 4 提案 §5 / CI-3）：.harness/** 与 .agents/** 的 .md（决策 / skill / 提案）同样触发。
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
@@ -51,6 +52,8 @@ jobs:
               - '!website/**'
               - '!assets/**'
               - '!*.md'
+              - '.harness/**'
+              - '.agents/**'
 
   # Built on Windows because only there can Bun label the executables as
   # OpenSpec (name, publisher, version). Unlabeled they still say "Bun", which
