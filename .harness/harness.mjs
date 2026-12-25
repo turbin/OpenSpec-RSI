@@ -37,7 +37,7 @@ const HELP = `harness — .harness 控制面
 决策档案（D7 / Q13）
   decisions add --id <kebab> --title "…" --change <id> [--status accepted|rejected] --keywords a,b
   decisions index                                生成/刷新 decisions/INDEX.md
-  decisions lint                                 校验文件与索引一致
+  decisions lint                                 校验决策/提案文件与索引一致
   decisions search "…"                           按 id/摘要/关键词检索
 
 待办池（D9）

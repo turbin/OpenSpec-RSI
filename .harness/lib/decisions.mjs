@@ -5,10 +5,12 @@
 // 一个文件 = 一条可独立回退的决策。INDEX.md 只放时间线 + 一行摘要 + 关键词，不放正文（D7）。
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { DECISIONS_DIR, LOCK_FILE, PROGRESS_JSON, PROGRESS_MD, RUNS_DIR, today } from './paths.mjs';
+import { DECISIONS_DIR, PROPOSALS_DIR, today } from './paths.mjs';
 
 export const INDEX_FILE = 'INDEX.md';
 export const DECISION_STATUSES = Object.freeze(['accepted', 'rejected']);
+// 提案（Round 4 1-a）：未拍板 = proposed；已拍板 = accepted | rejected，且必须回链到对应 decision。
+export const PROPOSAL_STATUSES = Object.freeze(['proposed', 'accepted', 'rejected']);
 export const ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 export class DecisionError extends Error {
@@ -158,12 +160,8 @@ export function renderIndex(decisions) {
   }
   L.push('');
   L.push('## How to search', '');
-  L.push('按目的选目录：');
-  L.push('- 想知道「为什么这样设计 / 为什么不用 X」→ 本目录，按 keywords 列 grep，例如 `grep -l "ledger" .harness/decisions/*.md`');
-  L.push('- 想知道「某个 change 做了什么」→ `openspec/changes/<name>/`（proposal / design / tasks）或 `openspec/changes/archive/`');
-  L.push('- 想知道「系统当前应满足的行为」→ `openspec/specs/<capability>/spec.md`');
-  L.push('- 想知道「一个 run 的派发细节 / 审查包」→ `.harness/runs/<run-id>/`（本机运行态，不随 git）');
-  L.push('- 想知道「进行到哪了」→ `.harness/progress.md`（由 progress.json 投影）');
+  L.push('> 「按目的选目录」的完整表与检索步骤只放仓库根 `AGENTS.md`（按目的选目录一节），不在此复制（Round 4 4-b）。');
+  L.push('> 本目录内：按 keywords 列 grep，例如 `grep -l "ledger" .harness/decisions/*.md`。');
   L.push('');
   return L.join('\n');
 }
@@ -181,7 +179,47 @@ export function writeIndex(root) {
   return { written: target, count: decisions.length };
 }
 
-/** lint：校验所有决策文件 + INDEX 是否与重算结果逐字一致。返回违规列表。 */
+/**
+ * 校验 proposals 目录（Round 4 1-a）：每个提案必须有合法 status frontmatter；
+ * 已拍板（accepted|rejected）的提案必须在正文里回链到至少一个存在的 decision 文件。
+ * 无 proposals 目录时返回空（proposals 是仓库资产，不是安装产物）。
+ */
+export function lintProposals(root) {
+  const dir = path.join(root, PROPOSALS_DIR);
+  if (!existsSync(dir)) return [];
+  const violations = [];
+  let ids;
+  try {
+    ids = new Set(listDecisions(root).map((d) => d.id));
+  } catch (e) {
+    return [`proposals: 无法读取 decisions（${e.message}）`];
+  }
+  for (const name of readdirSync(dir).filter((n) => n.endsWith('.md')).sort()) {
+    const text = readFileSync(path.join(dir, name), 'utf8');
+    const parsed = parseFrontmatter(text);
+    if (!parsed) {
+      violations.push(`proposals/${name}: 缺 frontmatter（须含 status: ${PROPOSAL_STATUSES.join('|')}）`);
+      continue;
+    }
+    const status = parsed.fm.status;
+    if (!PROPOSAL_STATUSES.includes(status)) {
+      violations.push(`proposals/${name}: status 须为 ${PROPOSAL_STATUSES.join('|')}（当前 ${JSON.stringify(status)}）`);
+      continue;
+    }
+    if (status === 'proposed') continue;
+    const links = [...parsed.body.matchAll(/\]\(([^)]*decisions\/([a-z0-9-]+)\.md)\)/g)].map((m) => m[2]);
+    if (links.length === 0) {
+      violations.push(`proposals/${name}: status=${status} 但正文没有回链到任何 decision（.harness/decisions/<id>.md）`);
+      continue;
+    }
+    for (const id of links) {
+      if (!ids.has(id)) violations.push(`proposals/${name}: 回链的 decision 不存在（${id}.md）`);
+    }
+  }
+  return violations;
+}
+
+/** lint：校验所有决策文件 + INDEX 是否与重算结果逐字一致，并校验 proposals（1-a）。返回违规列表。 */
 export function lintDecisions(root) {
   const violations = [];
   let decisions;
@@ -201,6 +239,11 @@ export function lintDecisions(root) {
     violations.push(`decisions/${INDEX_FILE}: 缺索引，运行 node .harness/harness.mjs decisions index 生成`);
   } else if (readFileSync(idx, 'utf8') !== renderIndex(decisions)) {
     violations.push(`decisions/${INDEX_FILE}: 与决策文件不一致，运行 node .harness/harness.mjs decisions index 重新生成`);
+  }
+  try {
+    violations.push(...lintProposals(root));
+  } catch (e) {
+    violations.push(`proposals: ${e.message}`);
   }
   return violations;
 }

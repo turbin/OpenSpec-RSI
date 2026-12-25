@@ -412,6 +412,24 @@ describe('harness CLI', () => {
       expect((s.json as { hits: { id: string }[] }).hits.map((h) => h.id)).toEqual(['one-decision']);
     }, 60_000);
 
+    it('decisions lint 校验 proposals：缺 status / 已拍板无回链 → exit 1；补上后 → exit 0', () => {
+      const root = makeRepo();
+      harness(root, [
+        'decisions', 'add', '--id', 'one-decision', '--title', 'A decision', '--change', 'demo-change', '--keywords', 'alpha', '--body', '决定内容。\n\n理由。',
+      ]);
+      const dir = path.join(root, '.harness', 'proposals');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'p.md'), '# 无 frontmatter\n');
+      let r = harness(root, ['decisions', 'lint', '--json']);
+      expect(r.status).toBe(1);
+      expect((r.json as { violations: string[] }).violations.some((v) => v.includes('proposals/p.md'))).toBe(true);
+
+      fs.writeFileSync(path.join(dir, 'p.md'), '---\nstatus: accepted\n---\n决议见 [one-decision](../decisions/one-decision.md)。\n');
+      r = harness(root, ['decisions', 'lint', '--json']);
+      expect(r.status, r.stderr).toBe(0);
+      expect((r.json as { violations: string[] }).violations).toEqual([]);
+    }, 60_000);
+
     it('tasks lint： violations → exit 1；干净 → exit 0，并列出 open', () => {
       const root = makeRepo();
       harness(root, ['decisions', 'open']); // 建目录

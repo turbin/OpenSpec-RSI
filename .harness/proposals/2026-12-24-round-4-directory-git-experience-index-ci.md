@@ -1,10 +1,30 @@
+---
+status: accepted
+---
+
 # Round 4 提案：harness 的目录映射、git 跟踪、经验库迁移、索引检索约定、CI 接线与测试策略
 
-- 状态：**提案，未拍板**。本文不是决议；每一条都需要 owner 确认后，才把结论写进 `.harness/decisions/` 并实施。
+- 状态：**已拍板（2026-12-25）**。11 项待决全部按本文建议采纳；结论已写成决议（`.harness/decisions/`），见下方「拍板结果」。原文保留供追溯论证过程（决议 proposal-resolution-archive）。
 - 提出者：harness-foundation 执行者
 - 日期：2026-12-24
 - 关联决策：`extension-package-route`、`runtime-gitignored`、`decisions-scope`、`tasks-pool-and-change-checklists`、`harness-anchored-at-repo-root`
 - 约束：D1（不动 `src/core/` 与官方模板）；PM 指示在 owner 确认前不碰 CI 接线与经验库迁移。因此本文只给事实与选项，**本 PR 没有实施其中任何一项**。
+
+## 拍板结果（2026-12-25，11 项全部按建议采纳）
+
+| 项 | 裁决 | 决议 |
+| --- | --- | --- |
+| 1-a 已拍板提案的处置 | 保留原文 + `status` frontmatter + 回链 decision | [proposal-resolution-archive](../decisions/proposal-resolution-archive.md)；否决拍板后删除：[rejected-delete-proposal-after-resolution](../decisions/rejected-delete-proposal-after-resolution.md) |
+| 1-b config.json | 暂不提交，等第一次需要覆盖默认值时再加 | [config-json-deferred](../decisions/config-json-deferred.md) |
+| 2-a doctor git check-ignore | 做；实施随 CI 后续 PR | [doctor-git-check-ignore](../decisions/doctor-git-check-ignore.md) |
+| 2-b 旧 todo-queue 计划文档 | 保留不改（历史文档） | [todo-queue-history-doc-frozen](../decisions/todo-queue-history-doc-frozen.md) |
+| 3-a 经验库迁移 | 不迁，保持 `openspec/experience/`；harness 只加检索入口 | [experience-library-stays-in-openspec](../decisions/experience-library-stays-in-openspec.md)；否决迁移/双写：[rejected-migrate-experience-to-harness](../decisions/rejected-migrate-experience-to-harness.md) |
+| 3-b grill-me 检索经验库 | 是：提问前先检索，教训作为问题素材 | [grill-me-searches-experience](../decisions/grill-me-searches-experience.md) |
+| 4-a decisions search 多词 AND | 暂不（<100 条不过早优化） | [decisions-search-single-term](../decisions/decisions-search-single-term.md) |
+| 4-b 目录表只放 AGENTS.md | 是：完整表只放 AGENTS.md，各 INDEX 头部只放一行指向 | [directory-map-lives-in-agents-md](../decisions/directory-map-lives-in-agents-md.md) |
+| 5-1 CI 路线 | CI-2（vitest 进 `pnpm test`，不新增 workflow 步骤）；实施随 CI 后续 PR | [ci-harness-vitest-route](../decisions/ci-harness-vitest-route.md)；否决 CI-1：[rejected-ci-smoke-in-lint-job](../decisions/rejected-ci-smoke-in-lint-job.md) |
+| 5-2 `.harness/**`、`.agents/**` 的 `.md` 触发测试 | 是：改被锁白名单；随 CI 后续 PR，单独评审 | [ci-docs-md-trigger-tests](../decisions/ci-docs-md-trigger-tests.md) |
+| 5-3 归档门禁（CI-4） | 推迟：2–3 个真实 change 后以 opt-in 再议 | [archive-gate-deferred](../decisions/archive-gate-deferred.md) |
 
 ## 0. 一句话总结
 
@@ -254,5 +274,7 @@ tdd-e2e 的 `fingerprint.mjs` 把 git 跟踪的文件算进指纹输入集。运
 - [ ] 5-1 CI：CI-1（改 workflow）还是 CI-2（vitest，不改 workflow）（建议：CI-2）
 - [ ] 5-2 CI：`.harness/**`、`.agents/**` 的 `.md` 是否触发测试（需改被锁白名单）
 - [ ] 5-3 CI：归档门禁 CI-4 推迟（建议：是）
+
+以上 11 项已于 2026-12-25 全部按建议采纳，裁决与决议清单见文首「拍板结果」；原文保留供追溯（1-a）。
 
 另有一项与本提案无关但需要 owner 追认：**superpowers 版本锁定为 `v7.1.0` 而非指示的 `v6.1.1`**（v6.1.1 在 OpenCode v2.5.1 上加载失败）。见 `.harness/decisions/rejected-superpowers-v6-1-1.md`。
