@@ -36,20 +36,36 @@ export const GIT_WRITE_EXEC_OPTIONS = {
   maxBuffer: 16 * 1024 * 1024,
 } as const;
 
+/**
+ * Every helper passes `env` explicitly. Omitting it makes child_process fall
+ * back to the OS environment block on Node 24.23+ / 26.11–26.13
+ * (nodejs/node#67954), which silently drops whatever a host put into a
+ * reassigned `process.env` — the identity preflight then reports a missing
+ * commit identity that the parent process does have. `process.env` is read
+ * at call time so a reassignment between calls is honoured.
+ */
+function childEnv(options: { env?: NodeJS.ProcessEnv } = {}): NodeJS.ProcessEnv {
+  return options.env ?? process.env;
+}
+
 function execFileAsync(
   file: string,
   args: string[],
   options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}
 ): Promise<{ stdout: string; stderr: string }> {
-  return rawExecFileAsync(file, args, { ...GIT_EXEC_OPTIONS, ...options });
+  return rawExecFileAsync(file, args, { ...GIT_EXEC_OPTIONS, ...options, env: childEnv(options) });
 }
 
 /** Same as execFileAsync, for commands that modify the user's repository. */
 function execGitWrite(
   args: string[],
-  options: { cwd?: string } = {}
+  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}
 ): Promise<{ stdout: string; stderr: string }> {
-  return rawExecFileAsync('git', args, { ...GIT_WRITE_EXEC_OPTIONS, ...options });
+  return rawExecFileAsync('git', args, {
+    ...GIT_WRITE_EXEC_OPTIONS,
+    ...options,
+    env: childEnv(options),
+  });
 }
 
 /**

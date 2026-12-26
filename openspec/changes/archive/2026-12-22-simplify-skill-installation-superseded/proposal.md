@@ -1,3 +1,20 @@
+> **Status: SUPERSEDED — archived without spec sync on 2026-12-22.**
+>
+> This change was never applied to the live specs. Its 16 `MODIFIED` headers
+> (`Skill generation per tool`, `Smart defaults init flow`, `Update respects
+> delivery setting`, …) do not exist in `openspec/specs/cli-init` or
+> `cli-update`, so `openspec archive` would refuse the delta. The same
+> direction was shipped by two later changes, both archived 2026-12-22:
+>
+> - `install-skills-globally` — machine-wide skill install, `init`/`update` global scope
+> - `share-skills-in-agents-folder` — one shared `.agents/skills` copy, `/opsx:*`
+>   commands retired, `delivery` setting retired
+>
+> The two never-synchronized `ADDED` capabilities (`profiles`,
+> `propose-workflow`) have no live spec. If that behaviour is still wanted,
+> re-propose it as a fresh change against the current specs; do not revive
+> these delta files.
+
 ## Why
 
 Users have complained that there are too many skills/commands (currently 10) and new users feel overwhelmed. We want to simplify the default experience while preserving power-user capabilities and backwards compatibility.
