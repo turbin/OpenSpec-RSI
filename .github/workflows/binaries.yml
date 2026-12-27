@@ -6,8 +6,8 @@ name: Binaries
 # then attached to a published release. Not run in the merge queue: the PR run
 # covers the change, and a release re-verifies before upload.
 on:
+  # Same as ci.yml: no branches filter, so stacked PRs run checks too.
   pull_request:
-    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
