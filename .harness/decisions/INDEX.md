@@ -7,6 +7,8 @@
 
 | date | id | status | change | title | keywords |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | [ci-docs-md-pure-exclusion](ci-docs-md-pure-exclusion.md) | accepted | harness-foundation | 5-2 的机制形态是纯排除清单：从文档排除里拿出 .harness/** 与 .agents/** | `ci` `docs-only` `exclusion` `last-match-wins` `workflow` |
+| 2026-12-28 | [rejected-ci-docs-md-positive-entries](rejected-ci-docs-md-positive-entries.md) | rejected | harness-foundation | 否决：用正向条目让 .harness/**、.agents/** 的 .md 触发 CI 测试 | `ci` `docs-only` `positive-entries` `workflow` `predicate` |
 | 2026-12-25 | [archive-gate-deferred](archive-gate-deferred.md) | accepted | harness-foundation | 归档门禁（CI-4）推迟：等 harness 跑过 2–3 个真实 change 后以 opt-in 再议 | `ci` `archive-gate` `tdd-e2e` `opt-in` `ledger` |
 | 2026-12-25 | [ci-docs-md-trigger-tests](ci-docs-md-trigger-tests.md) | accepted | harness-foundation | .harness/** 与 .agents/** 的 .md 改动也触发 CI 测试（改被锁白名单） | `ci` `docs-only` `whitelist` `markdown` `harness` |
 | 2026-12-25 | [ci-harness-vitest-route](ci-harness-vitest-route.md) | accepted | harness-foundation | harness CI 走 CI-2：smoke/installer 一致性进 vitest（pnpm test），不改 workflow | `ci` `vitest` `pnpm-test` `smoke` `installer` |
@@ -48,6 +50,8 @@
 
 ## Summaries
 
+- **ci-docs-md-pure-exclusion** (accepted, 2026-12-28) — 5-2 的机制形态修正为纯排除清单：在 CI `code` 过滤器的文档排除（last-match-wins）里拿出 `.harness/**`、`.agents/**`，让这两个目录里的 `.md` 计入 code。
+- **rejected-ci-docs-md-positive-entries** (rejected, 2026-12-28) — 给 CI `code` 过滤器加 `.harness/**`、`.agents/**` 正向条目（或拆成独立 filter 再合取），让这两个目录的 `.md` 触发测试。
 - **archive-gate-deferred** (accepted, 2026-12-25) — tdd-e2e 归档门禁暂不接 harness：等 harness 跑过 2–3 个真实 change、状态机稳定后再议，届时以 opt-in 形式提供。
 - **ci-docs-md-trigger-tests** (accepted, 2026-12-25) — CI 的 `code` 过滤把 `.harness/**` 与 `.agents/**` 从文档排除里拿出来：这两个目录的 `.md` 改动也触发 `Test` job。
 - **ci-harness-vitest-route** (accepted, 2026-12-25) — harness 的 CI 路线选 CI-2：lib 冒烟与 installer 一致性检查写成 vitest（`test/extensions/harness-*.test.ts`），进 `pnpm test`；不新增 workflow 步骤。
