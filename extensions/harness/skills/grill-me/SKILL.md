@@ -61,6 +61,27 @@ Read `instruction` (rules for this artifact type), `template` (structure), `reso
 
 If `instruction` delegates creation to a skill or command, invoke it only if it can write to `resolvedOutputPath`; otherwise stop and tell the user.
 
+### Experience first
+
+Before grilling — and again before any question whose answer could depend on past failures — search the experience library (read-only; `retro` owns writing, never write here):
+
+```bash
+cat openspec/experience/INDEX.md                    # 扫一遍 capability / tags / status 列
+ls openspec/experience/exp-*.md 2>/dev/null         # 目前可能为空：没有条目就跳过本节
+```
+
+Grep it by the change's terms — capabilities it touches, the technique or pattern it uses, the failure mode it is meant to prevent, e.g.:
+
+```bash
+grep -l "<term>" openspec/experience/exp-*.md
+```
+
+Read every hit whose `status` is `active`. Then fold the lessons into your questions:
+
+- A lesson that already answers a planned question means the decision is **determined** — state it as an assumption (cite the entry id, e.g. `exp-YYYYMMDD-…`) and don't ask it.
+- A lesson that doesn't settle the decision still shapes the options: put it into the option's implication, e.g. `B) … — 经验库 exp-20250101-x 踩过：…，此选项需先排除该坑` — so the user chooses with the fact on the table instead of guessing blind.
+- Never claim a lesson from memory: quote it from the file you just read.
+
 ### Grill
 
 Before writing, do the read-only discovery `instruction` asks for (inspect relevant code, tests, `openspec list --specs`, `openspec show "<spec-id>" --type spec --json --no-scenarios` for related capabilities). Then list the **decisions this artifact encodes**. For each, in order of impact:
@@ -120,6 +141,7 @@ Then present:
 | Asking "what should the proposal say?" | Ask about the decision; write the prose yourself |
 | Five questions in one message | One question, wait, next |
 | Asking something `git grep` / `openspec show` could answer | Read first, ask only what code cannot tell you |
+| Asking without checking the experience library | Grep `openspec/experience/` first; a lesson that answers it is an assumption, not a question |
 | Writing design.md from a remembered template | `openspec instructions design --json` every time |
 | Gating on `isPlanningComplete` | Walk `artifacts[].requires` yourself; `status` is file-existence only |
 | Creating specs for a `skip_specs` change | Respect `status: "skipped"`; never invent a requirement |
