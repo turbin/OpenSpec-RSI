@@ -6,8 +6,8 @@ name: Binaries
 # then attached to a published release. Not run in the merge queue: the PR run
 # covers the change, and a release re-verifies before upload.
 on:
+  # Same as ci.yml: no branches filter, so stacked PRs run checks too.
   pull_request:
-    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -31,6 +31,8 @@ env:
 jobs:
   # A pull request that changes documentation only skips the binaries.
   # Keep this list identical to the one in ci.yml (test/ci-docs-only.test.ts checks).
+  # Nested .md under .harness/** and .agents/** already count as code (see
+  # ci.yml); never append positive patterns after the exclusions here.
   changes:
     name: Detect changes
     runs-on: ubuntu-latest

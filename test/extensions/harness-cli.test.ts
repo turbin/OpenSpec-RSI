@@ -290,7 +290,7 @@ describe('harness CLI', () => {
   });
 
   describe('recover：干净工作树上 done 的任务保持 done', () => {
-    it('区间仍在分支上 → 无 finding', () => {
+    it('区间仍在分支上且 tasks.md 已勾选 → 无 finding', () => {
       const root = makeRepo();
       seedChange(root, 'demo-change', ['only task']);
       commitAll(root, 'change');
@@ -299,9 +299,36 @@ describe('harness CLI', () => {
       const head = commitAll(root, 'task done');
       harness(root, ['task', 'review', '1']);
       harness(root, ['task', 'complete', '1', '--head', head]);
+      // complete 不代勾 tasks.md（单一写者是编排器），补勾后再 recover
+      const tm = path.join(root, 'openspec', 'changes', 'demo-change', 'tasks.md');
+      fs.writeFileSync(tm, fs.readFileSync(tm, 'utf-8').replace('- [ ] 1.', '- [x] 1.'));
       const r = harness(root, ['recover', '--json']);
       expect((r.json as { findings: unknown[] }).findings).toEqual([]);
       expect((r.json as { blocked: boolean }).blocked).toBe(false);
+    }, 60_000);
+
+    it('recover：账本 done 但 tasks.md 未勾选 → done-unchecked（信息性，不改状态不阻断）', () => {
+      const root = makeRepo();
+      seedChange(root, 'demo-change', ['only task']);
+      commitAll(root, 'change');
+      harness(root, ['init', '--change', 'demo-change']);
+      harness(root, ['task', 'start', '1']);
+      const head = commitAll(root, 'task done');
+      harness(root, ['task', 'review', '1']);
+      harness(root, ['task', 'complete', '1', '--head', head]);
+
+      const r = harness(root, ['recover', '--json']);
+      expect(r.status, r.stderr).toBe(0);
+      const j = r.json as { findings: { task: number; kind: string }[]; blocked: boolean };
+      expect(j.findings.some((f) => f.kind === 'done-unchecked' && f.task === 1)).toBe(true);
+      expect(j.blocked).toBe(false);
+      expect((harness(root, ['status', '--json']).json as { tasks: { status: string }[] }).tasks[0].status).toBe('done');
+
+      // 补勾后再 recover → 无 finding
+      const tm = path.join(root, 'openspec', 'changes', 'demo-change', 'tasks.md');
+      fs.writeFileSync(tm, fs.readFileSync(tm, 'utf-8').replace('- [ ] 1.', '- [x] 1.'));
+      const r2 = harness(root, ['recover', '--json']);
+      expect((r2.json as { findings: unknown[] }).findings).toEqual([]);
     }, 60_000);
   });
 
@@ -454,6 +481,42 @@ describe('harness CLI', () => {
       expect(j.ok).toBe(true);
       expect(r.status).toBe(0);
       expect(j.checks.find((c) => c.name === 'superpowers')?.detail).toContain(`#${DEFAULT_SUPERPOWERS}`);
+      expect(j.checks.find((c) => c.name === 'gitignore')?.ok).toBe(true);
+    }, 60_000);
+
+    it('doctor：git check-ignore 双向检查（2-a）——core.excludesFile 忽略 opencode.json → gitignore FAIL', () => {
+      const root = makeRepo();
+      const inst = spawnSync(process.execPath, [path.join(repoRoot, 'extensions', 'harness', 'scripts', 'install.mjs'), '--project', root], { encoding: 'utf-8' });
+      expect(inst.status, `${inst.stdout}\n${inst.stderr}`).toBe(0);
+      harness(root, ['decisions', 'open']);
+      // 全局排除文件（不是仓内 .gitignore）：字符串匹配查不出，git check-ignore 查得出
+      const excludes = path.join(root, '.git-excludes');
+      fs.writeFileSync(excludes, 'opencode.json\n');
+      sh(root, 'git', ['config', 'core.excludesFile', excludes]);
+      const r = harness(root, ['doctor', '--json']);
+      const j = r.json as { ok: boolean; checks: { name: string; ok: boolean; detail: string }[] };
+      const gi = j.checks.find((c) => c.name === 'gitignore');
+      expect(gi?.ok).toBe(false);
+      expect(gi?.detail).toContain('opencode.json');
+      expect(j.ok).toBe(false);
+      expect(r.status).toBe(1);
+    }, 60_000);
+
+    it('doctor：运行态 .gitignore 规则缺失 → gitignore FAIL（stale-inputs 提醒）', () => {
+      const root = makeRepo();
+      const inst = spawnSync(process.execPath, [path.join(repoRoot, 'extensions', 'harness', 'scripts', 'install.mjs'), '--project', root], { encoding: 'utf-8' });
+      expect(inst.status, `${inst.stdout}\n${inst.stderr}`).toBe(0);
+      harness(root, ['decisions', 'open']);
+      // 把 installer 追加的运行态规则删掉，只剩用户原有规则
+      fs.writeFileSync(path.join(root, '.gitignore'), 'node_modules/\n');
+      const r = harness(root, ['doctor', '--json']);
+      const j = r.json as { ok: boolean; checks: { name: string; ok: boolean; detail: string }[] };
+      const gi = j.checks.find((c) => c.name === 'gitignore');
+      expect(gi?.ok).toBe(false);
+      expect(gi?.detail).toContain('.harness/runs/x/brief.md');
+      expect(gi?.detail).toContain('.harness/progress.json');
+      expect(j.ok).toBe(false);
+      expect(r.status).toBe(1);
     }, 60_000);
   });
 

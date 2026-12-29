@@ -8,8 +8,8 @@ on:
       - '**/pnpm-lock.yaml'
       - '**/pnpm-workspace.yaml'
       - '.github/workflows/security.yml'
+  # Same as ci.yml: no branches filter, so stacked PRs run checks too.
   pull_request:
-    branches: [main]
   schedule:
     # Weekly, so a newly published advisory surfaces even with no commits.
     - cron: '17 6 * * 1'

@@ -33,6 +33,19 @@ describe('documentation-only CI', () => {
     expect(docsOnlyPatterns(binaries)).toEqual(docsOnlyPatterns(ci));
   });
 
+  // 5-2（Round 4 提案 §5 / CI-3）修正在此：.harness/** 与 .agents/** 里嵌套的
+  // .md 本就被 '**' 命中，且 '!*.md' 只排除仓库根目录的 .md（minimatch 的 *
+  // 不跨目录分隔符），所以这两个目录的决策 / skill / 提案改动天然触发测试。
+  // 之前按「把目录加回白名单」实现为在排除列表后追加正向条目，但
+  // predicate-quantifier: every 把所有条目做 AND 合取，导致 code 对任何
+  // 改动恒为 false（PR #16 CI 实测所有 Test job 被跳过）。此处锁住确切清单，
+  // 防止该错误形态回潮。
+  it('code 清单保持纯排除形式（追加正向条目会让 code 恒为 false）', () => {
+    const expected = ['**', '!docs/**', '!docs-lab/**', '!website/**', '!assets/**', '!*.md'];
+    expect(docsOnlyPatterns(ci)).toEqual(expected);
+    expect(docsOnlyPatterns(binaries)).toEqual(expected);
+  });
+
   it('runs every test that reads the documentation in the docs job', () => {
     const run: string = ci.jobs.docs.steps.find((s: any) => s.name === 'Run docs tests').run;
     const listed = run.split(/\s+/).filter((word) => word.endsWith('.test.ts'));
